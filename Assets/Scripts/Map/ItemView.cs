@@ -12,6 +12,7 @@ namespace LetterHunt
         readonly List<GameObject> traps = new List<GameObject>(), tracks = new List<GameObject>();
         readonly Dictionary<Decoy, CharacterView> decoys = new Dictionary<Decoy, CharacterView>();
         readonly List<GameObject> snares = new List<GameObject>(), parts = new List<GameObject>();
+        readonly List<GameObject> smokes = new List<GameObject>(), pads = new List<GameObject>();
         GameObject trackModel, gate;
         Transform ring;
         float ringTime = 9f, ringSize;
@@ -46,6 +47,20 @@ namespace LetterHunt
         /// <param name="hunterEyes">Ayak izleri sadece avcıya, tuzaklar sadece harflere görünür.</param>
         public void Refresh(float dt, bool hunterEyes, Vector3 camPos, Agent me = null)
         {
+            while (smokes.Count < sim.Smokes.Count) smokes.Add(ModelFactory.SmokeModel().ToObject("Duman", transform, pal));
+            for (int i = 0; i < smokes.Count; i++)
+            {
+                bool on = i < sim.Smokes.Count;
+                if (smokes[i].activeSelf != on) smokes[i].SetActive(on);
+                if (!on) continue;
+                var s = sim.Smokes[i];
+                float grow = Mathf.Clamp01((GameConfig.SmokeTime - s.Life) * 3f) * Mathf.Clamp01(s.Life);
+                smokes[i].transform.position = new Vector3(s.Pos.x, 0f, s.Pos.y);
+                smokes[i].transform.rotation = Quaternion.Euler(0f, Time.time * 14f, 0f);
+                smokes[i].transform.localScale = Vector3.one * Mathf.Max(0.01f, grow);
+            }
+            while (pads.Count < sim.Pads.Count) pads.Add(ModelFactory.PadModel().ToObject("Ziplatici", transform, pal));
+            for (int i = 0; i < pads.Count; i++) if (i < sim.Pads.Count) pads[i].transform.position = new Vector3(sim.Pads[i].x, 0.02f, sim.Pads[i].y);
             bool seeSnares = me == null || hunterEyes || me.Power == Power.TrapSense;
             while (snares.Count < sim.Snares.Count) snares.Add(ModelFactory.SnareModel().ToObject("Ag", transform, pal));
             for (int i = 0; i < snares.Count; i++)

@@ -5,8 +5,8 @@ namespace LetterHunt
     /// <summary>Güçlendirme kutusu, gizli geçit, tuzak ve ayak izi modelleri.</summary>
     public static partial class ModelFactory
     {
-        public static readonly Color[] ItemColors = { Color.white, C(0xFFC928), C(0x4FD44A), C(0xF2473F), C(0xB65CF5) };
-        public static readonly string[] ItemNames = { "", "HIZ", "ENERJİ", "TUZAK", "SAHTE HARF" };
+        public static readonly Color[] ItemColors = { Color.white, C(0xFFC928), C(0x4FD44A), C(0xF2473F), C(0xB65CF5), C(0xB9C3D6), C(0x5FD8FF), C(0xFF7ADB), C(0xFF9A3C) };
+        public static readonly string[] ItemNames = { "", "HIZ", "ENERJİ", "TUZAK", "SAHTE HARF", "DUMAN", "KALKAN", "IŞINLANMA", "ZIPLATICI" };
 
         /// <summary>Haritada dönen güçlendirme kutusu.</summary>
         public static MeshKit ItemBoxModel()
@@ -49,6 +49,39 @@ namespace LetterHunt
             }
             return k;
         }
+
+        public static MeshKit ShieldModel()
+        {
+            var k = new MeshKit(); var c = Shiny(0x5FD8FF);
+            for (int i = 0; i < 10; i++)
+            {
+                float a = i * 0.6283f, y = 0.95f + (i % 2 == 0 ? 0.25f : -0.25f);
+                k.Ball(new Vector3(Mathf.Cos(a) * 0.95f, y, Mathf.Sin(a) * 0.95f), Vector3.one * 0.1f, c, 8);
+            }
+            return k;
+        }
+
+        public static MeshKit PadModel()
+        {
+            var k = new MeshKit();
+            k.Tube(Vector3.zero, Vector3.up * 0.1f, 0.85f, 0.8f, Shiny(0x3A3450), 20).Tube(Vector3.up * 0.1f, Vector3.up * 0.17f, 0.68f, 0.62f, Shiny(0xFF9A3C), 20);
+            for (int i = 0; i < 3; i++) k.Tube(new Vector3(0, 0.17f, -0.3f + i * 0.28f), new Vector3(0, 0.19f, -0.08f + i * 0.28f), 0.16f, 0f, Glow, 3);
+            return k;
+        }
+
+        /// <summary>Duman bombasının bulutu: üst üste binen gri toplar.</summary>
+        public static MeshKit SmokeModel()
+        {
+            var k = new MeshKit(); var rng = new System.Random(5);
+            for (int i = 0; i < 26; i++)
+            {
+                float a = i * 2.39996f, r = 2.7f * Mathf.Sqrt((i + 0.5f) / 26f), s = 0.75f + 0.55f * (float)rng.NextDouble();
+                k.Ball(new Vector3(Mathf.Cos(a) * r, 0.5f + 1.5f * (float)rng.NextDouble(), Mathf.Sin(a) * r), Vector3.one * s, G(0x9AA5B8, 0xE6ECF5), 8, true, 0.12f, i);
+            }
+            return k;
+        }
+
+        public static MeshKit CubeModel(Color c) { return new MeshKit().Box(Vector3.zero, Vector3.one * 0.5f, Paint.Flat(c)); }
 
         public static MeshKit TrapModel()
         {

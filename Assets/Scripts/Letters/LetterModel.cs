@@ -61,7 +61,7 @@ namespace LetterHunt
         static readonly int[] BodyHex = { 0xF2473F, 0xFF8A1F, 0xFFC928, 0x6CC832, 0x18B79E, 0x2F8DF5, 0x7457F0, 0xC74BE0, 0xFF5E9C, 0x35C6EE };
         static readonly int[] LimbHex = { 0x2F8DF5, 0x7457F0, 0xF2473F, 0xFF5E9C, 0xFF8A1F, 0xFFC928, 0x6CC832, 0x35C6EE, 0x18B79E, 0xF2473F };
         static readonly int[] ShoeHex = { 0xFFC928, 0x18B79E, 0x2F8DF5, 0x7457F0, 0xF4F1E8, 0xF2473F, 0xFF8A1F, 0xFFC928, 0x7457F0, 0xFF8A1F };
-        static int Look(char l) { return (l - 'A') * 7 % 10; }
+        static int Look(char l) { return ModelLetters.Index(l) * 7 % 10; }
         public static Color LetterColor(char l) { return C(BodyHex[Look(l)]); }
         public static Paint LimbPaint(char l) { return Shiny(LimbHex[Look(l)]); }
         public static Paint ShoePaint(char l) { return Shiny(ShoeHex[Look(l)]); }
@@ -102,7 +102,7 @@ namespace LetterHunt
         public static float Edge(char letter, float y, float band, int side)
         {
             float best = side < 0 ? 9f : -9f;
-            foreach (var line in Shapes[letter - 'A'].Split('|'))
+            foreach (var line in Shapes[ModelLetters.Base(letter) - 'A'].Split('|'))
             {
                 var pts = Points(line);
                 for (int i = 0; i + 1 < pts.Count; i++)
@@ -120,7 +120,7 @@ namespace LetterHunt
         public static MeshKit LetterBody(char letter, int hat = 0)
         {
             var k = new MeshKit();
-            int look = Look(letter), id = letter - 'A';
+            int look = Look(letter), id = ModelLetters.Base(letter) - 'A';
             var skin = Shiny(BodyHex[look]);
             // Renk geçişi parça parça değil, bütün harf boyunca aksın diye en sonda yeniden hesaplanır
             foreach (var line in Shapes[id].Split('|'))
@@ -135,11 +135,35 @@ namespace LetterHunt
             }
             for (int i = 0; i < k.Uvs.Count; i++) k.Uvs[i] = new Vector2(0.5f, Mathf.Clamp01((k.Verts[i].y - LegHeight) / (LetterHeight + Stroke * 2f)));
 
-            AddFace(k, id, look, skin, hat);
+            AddMark(k, letter, skin);
+            AddFace(k, id, look, skin, hat, ModelLetters.HasTopMark(letter));
             return k;
         }
 
-        static void AddFace(MeshKit k, int id, int look, Paint skin, int hat)
+        /// <summary>Ç ve Ş'nin çengeli, İ/Ö/Ü'nün noktaları, Ğ'nin yumuşatma işareti.</summary>
+        static void AddMark(MeshKit k, char letter, Paint skin)
+        {
+            const float y = 1.38f, r = 0.125f;
+            switch (letter)
+            {
+                case 'İ': k.Ball(P(0.5f, y), Vector3.one * r * 1.15f, skin, 14); break;
+                case 'Ö': case 'Ü':
+                    for (int s = -1; s <= 1; s += 2) k.Ball(P(0.5f + s * 0.25f, y), Vector3.one * r, skin, 14);
+                    break;
+                case 'Ğ':
+                    for (int i = 0; i < 8; i++)
+                    {
+                        float a = -1f + i * 0.25f, b = a + 0.25f;
+                        k.Capsule(P(0.5f + a * 0.27f, y - 0.05f + a * a * 0.12f), P(0.5f + b * 0.27f, y - 0.05f + b * b * 0.12f), 0.075f, skin, 10);
+                    }
+                    break;
+                case 'Ç': case 'Ş':
+                    k.Capsule(P(0.5f, -0.12f), P(0.56f, -0.27f), 0.075f, skin, 10).Capsule(P(0.56f, -0.27f), P(0.42f, -0.36f), 0.07f, skin, 10);
+                    break;
+            }
+        }
+
+        static void AddFace(MeshKit k, int id, int look, Paint skin, int hat, bool marked)
         {
             float ex = Face[id * 5], ey = Face[id * 5 + 1], sp = Face[id * 5 + 2] * LetterWidth;
             var eye = P(ex, ey);
@@ -213,7 +237,8 @@ namespace LetterHunt
             float tx = wide ? ex - Face[id * 5 + 2] : ex;
             var top = P(tx, 1f) + new Vector3(0, Stroke * 0.85f, -0.03f);
             var acc = Shiny(ShoeHex[look]);
-            if (hat > 0) { AddHat(k, top, hat); return; }
+            if (hat > 0) { AddHat(k, marked ? top + Vector3.up * 0.42f : top, hat); return; }
+            if (marked) return; // harfin noktası ya da şapkası zaten tepede
             switch (id % 6)
             {
                 case 0: // antenler

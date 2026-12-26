@@ -10,7 +10,10 @@ namespace LetterHunt
     public class Hud : MonoBehaviour
     {
         public Action OnPlay;
-        public Action OnMenu, OnMap, OnClass, OnTutorial;
+        public Action OnMenu, OnMap, OnClass, OnTutorial, OnMode, OnRole, OnLanguage;
+        public Func<bool> OnHint;
+        /// <summary>Hapisteyken izlenen arkadaş.</summary>
+        public Agent Watching;
         public MenuPanels Panels { get; private set; }
         public MiniGame Mini { get; private set; }
         public Tutorial Guide;
@@ -23,8 +26,12 @@ namespace LetterHunt
         GameInput input;
         bool touch;
         RectTransform root, menu, game, touchUi, board, result, pause, markerRoot;
-        Text classLabel, levelLabel, guideText, powerText, mapLabel, boost, second, timer, phase, tasks, count, toast, prompt, ability, badge, clue, pool, boardInfo, resultTitle, resultBody, poolMini;
+        Text modeLabel, roleLabel, languageLabel, fps, hintLabel, classLabel, levelLabel, guideText, powerText, mapLabel, boost, second, timer, phase, tasks, count, toast, prompt, ability, badge, clue, pool, boardInfo, resultTitle, resultBody, poolMini;
         Image xpFill, guideBox, staminaFill, promptFill, promptBack, danger, badgeBack, boardBack;
+        class Card3 { public RectTransform Root; public Text Label; public Image Fill; public float Max; }
+        Card3 abilityCard, boostCard, secondCard;
+        RectTransform keyRoot;
+        bool keysTurkish;
         readonly List<Text> slots = new List<Text>();
         readonly List<Image> slotBoxes = new List<Image>();
         readonly Dictionary<char, Image> keys = new Dictionary<char, Image>();
@@ -76,8 +83,11 @@ namespace LetterHunt
             Ui.Label(menu, Mid, Mid, new Vector2(0, 215), new Vector2(1400, 60), "10 harf kaçar, 2 avcı kovalar, 1 gizli kelime kazananı belirler", 38, Ui.Soft, TextAnchor.MiddleCenter, false);
             Card(-285, "HARF", Ui.Blue, "Saklan, görevleri tamamla,\nhapisteki arkadaşlarını kurtar.");
             Card(285, "AVCI", Ui.Red, "Harfleri yakala, ipucuna bak,\ngizli İngilizce kelimeyi çöz.");
-            Ui.Button(menu, Mid, new Vector2(0, -185), new Vector2(480, 116), "OYNA", 56, Ui.Green, () => OnPlay());
-            Ui.Label(menu, Mid, Mid, new Vector2(0, -268), new Vector2(1000, 40), "Takımın her maçta rastgele belirlenir", 27, Ui.Accent);
+            Ui.Button(menu, Mid, new Vector2(0, -160), new Vector2(480, 100), "OYNA", 54, Ui.Green, () => OnPlay());
+            modeLabel = Ui.Button(menu, Mid, new Vector2(-285, -253), new Vector2(550, 74), "", 25, Ui.Blue, () => OnMode()).GetComponentInChildren<Text>();
+            roleLabel = Ui.Button(menu, Mid, new Vector2(285, -253), new Vector2(550, 74), "", 28, Ui.Panel, () => OnRole()).GetComponentInChildren<Text>();
+            languageLabel = Ui.Button(menu, Mid, new Vector2(-285, -417), new Vector2(550, 74), "", 28, Ui.Panel, () => OnLanguage()).GetComponentInChildren<Text>();
+            Ui.Button(menu, Mid, new Vector2(285, -417), new Vector2(550, 74), "BAŞARIMLAR VE USTALIK", 28, Ui.Panel, () => Panels.OpenBadges());
             mapLabel = Ui.Button(menu, Mid, new Vector2(-285, -335), new Vector2(550, 74), "", 28, Ui.Panel, () => OnMap()).GetComponentInChildren<Text>();
             classLabel = Ui.Button(menu, Mid, new Vector2(285, -335), new Vector2(550, 74), "", 28, Ui.Panel, () => OnClass()).GetComponentInChildren<Text>();
 
@@ -90,9 +100,19 @@ namespace LetterHunt
             for (int i = 0; i < 5; i++) Ui.Button(menu, TR, new Vector2(-185, -70 - i * 92), new Vector2(316, 78), names[i], 28, i == 4 ? Ui.Blue : Ui.Panel, acts[i]);
             string help = touch
                 ? "Sol taraf: hareket (sonuna kadar it: koş)   ·   Sağ taraf: kamera"
-                : "WASD hareket  ·  Shift koş  ·  Boşluk zıpla  ·  E görev / kurtar / geçit  ·  Q yetenek  ·  R eşya / tarama  ·  F avcı hızlanması  ·  1-6 dans ve mesaj  ·  Sol tık yakala  ·  Tab bulmaca  ·  Esc menü";
-            Ui.Label(menu, Mid, Mid, new Vector2(0, -430), new Vector2(1860, 80), help, 25, Ui.Soft, TextAnchor.MiddleCenter, false);
+                : "WASD hareket  ·  Shift koş  ·  Boşluk zıpla  ·  E görev / kurtar / geçit  ·  Q yetenek  ·  R eşya / tarama  ·  F avcı hızlanması  ·  1-6 dans ve mesaj  ·  Sol tık yakala  ·  Tab bulmaca  ·  Ctrl sessiz yürü  ·  V omuz değiştir  ·  Esc menü";
+            Ui.Label(menu, Mid, Mid, new Vector2(0, -496), new Vector2(1860, 76), help, 23, Ui.Soft, TextAnchor.MiddleCenter, false);
         }
+
+        public void SetOptionLabels()
+        {
+            int m = Save.Data.mode;
+            modeLabel.text = "MOD:  <color=#FFC93C>" + Rules.Names[m] + "</color>   >\n<size=19>" + Rules.About[m] + "</size>";
+            roleLabel.text = "TAKIM:  " + (Save.Data.rolePref == 0 ? "Rastgele" : Save.Data.rolePref == 1 ? "Harf" : "Avcı") + "   >";
+            languageLabel.text = "KELİMELER:  " + (Save.Data.turkish ? "Türkçe" : "İngilizce") + "   >";
+        }
+
+        public void ShowFps(int v) { fps.text = v < 0 ? "" : v + " FPS"; }
 
         public void SetMapLabel(int map) { mapLabel.text = "HARİTA:  " + (map < 0 ? "Rastgele" : MapNames.All[map]) + "   >"; }
 
@@ -143,14 +163,32 @@ namespace LetterHunt
             prompt = Ui.Label(promptBack.transform, Mid, Mid, Vector2.zero, new Vector2(600, 72), "", 32, Color.white);
             var st = Ui.Box("Dayaniklilik", game, Bottom, Bottom, new Vector2(0, 60), new Vector2(420, 26), Ui.Panel);
             staminaFill = Ui.Box("Dolgu", st.transform, new Vector2(0, 0.5f), new Vector2(0, 0.5f), new Vector2(4, 0), new Vector2(412, 18), Ui.Green, false);
-            ability = Ui.Label(game, Bottom, Bottom, new Vector2(-200, 94), new Vector2(390, 44), "", 28, Color.white);
-            boost = Ui.Label(game, Bottom, Bottom, new Vector2(0, 138), new Vector2(500, 44), "", 28, Color.white);
-            second = Ui.Label(game, Bottom, Bottom, new Vector2(200, 94), new Vector2(390, 44), "", 28, Color.white);
+            abilityCard = SkillCard(-222); boostCard = SkillCard(0); secondCard = SkillCard(222);
+            ability = abilityCard.Label; boost = boostCard.Label; second = secondCard.Label;
+            fps = Ui.Label(root, BR, BR, new Vector2(-14, 8), new Vector2(200, 34), "", 24, Ui.Soft, TextAnchor.LowerRight);
+            fps.gameObject.AddComponent<Outline>().effectColor = Color.black;
 
             badgeBack = Ui.Box("Rozet", game, BL, BL, new Vector2(24, 24), new Vector2(130, 130), Ui.Blue);
             powerText = Ui.Label(game, BL, BL, new Vector2(168, 30), new Vector2(420, 120), "", 24, Color.white, TextAnchor.LowerLeft, false);
             powerText.gameObject.AddComponent<Outline>().effectColor = new Color(0, 0, 0, 0.8f);
             badge = Ui.Label(badgeBack.transform, Mid, Mid, Vector2.zero, new Vector2(130, 130), "", 92, Color.white);
+        }
+
+        /// <summary>Yetenek kartı: koyu zemin, beklerken saat gibi dolan örtü, konturlu yazı.</summary>
+        Card3 SkillCard(float x)
+        {
+            var back = Ui.Box("Yetenek", game, Bottom, Bottom, new Vector2(x, 94), new Vector2(210, 84), Ui.Panel);
+            var fill = Ui.Box("Bekleme", back.transform, Mid, Mid, Vector2.zero, new Vector2(210, 84), new Color(1f, 1f, 1f, 0.2f));
+            fill.type = Image.Type.Filled; fill.fillMethod = Image.FillMethod.Radial360; fill.fillOrigin = (int)Image.Origin360.Top; fill.fillAmount = 0f;
+            var t = Ui.Label(back.transform, Mid, Mid, Vector2.zero, new Vector2(200, 80), "", 24, Color.white);
+            t.gameObject.AddComponent<Outline>().effectColor = new Color(0, 0, 0, 0.9f);
+            return new Card3 { Root = back.rectTransform, Label = t, Fill = fill };
+        }
+
+        static void SetCard(Card3 c, float cooldown)
+        {
+            c.Max = cooldown <= 0f ? 0f : Mathf.Max(c.Max, cooldown);
+            c.Fill.fillAmount = c.Max > 0f ? cooldown / c.Max : 0f;
         }
 
         void BuildTouch()
@@ -176,6 +214,7 @@ namespace LetterHunt
                 int id = i;
                 Ui.Button(touchUi, TL, new Vector2(95 + (i - 1) % 3 * 135, -385 - (i - 1) / 3 * 80), new Vector2(128, 72), EmoteNames[i], 20, Ui.Panel, () => input.TouchEmote = id);
             }
+            Hold("SESSİZ", new Vector2(-130, 530), Ui.Panel, v => input.TouchSneak = v);
             Hold("EŞYA /\nTARAMA", new Vector2(-530, 130), Ui.Panel, v => { if (v) input.TouchSecond = true; });
             useButton = Hold("GÖREV", new Vector2(-330, 330), Ui.Blue, v => input.TouchUse = v);
             boostButton = Hold("HIZLAN", new Vector2(-530, 330), Ui.Accent, v => { if (v) input.TouchBoost = true; });
@@ -208,19 +247,30 @@ namespace LetterHunt
                 slots.Add(Ui.Label(b.transform, Mid, Mid, Vector2.zero, new Vector2(110, 120), "", 76, Color.white));
             }
             pool = Ui.Label(p, Top, Top, new Vector2(0, -236), new Vector2(1100, 50), "", 34, Color.white);
-            string[] rows = { "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM" };
+            BuildKeys(false);
+            Ui.Button(p, Bottom, new Vector2(-435, 70), new Vector2(250, 88), "SİL", 36, Ui.Panel, Erase);
+            Ui.Button(p, Bottom, new Vector2(-155, 70), new Vector2(280, 88), "ONAYLA", 36, Ui.Green, Submit);
+            hintLabel = Ui.Button(p, Bottom, new Vector2(155, 70), new Vector2(310, 88), "", 25, Ui.Blue, () => { if (!OnHint()) Toast("İpucu için " + GameConfig.HintCost + " takım puanı gerekir"); }).GetComponentInChildren<Text>();
+            hintLabel.text = "HARF AÇ\n<size=20>" + GameConfig.HintCost + " puan</size>";
+            Ui.Button(p, Bottom, new Vector2(445, 70), new Vector2(240, 88), "KAPAT", 34, Ui.Panel, ToggleBoard);
+            boardInfo = Ui.Label(board, Mid, Mid, new Vector2(0, 385), new Vector2(1300, 50), "", 32, Color.white);
+            boardInfo.gameObject.AddComponent<Outline>().effectColor = Color.black;
+        }
+
+        /// <summary>Ekran klavyesi; Türkçe kelimelerde Ç Ğ İ Ö Ş Ü eklenir.</summary>
+        void BuildKeys(bool tr)
+        {
+            if (keyRoot != null) Destroy(keyRoot.gameObject);
+            keys.Clear(); keysTurkish = tr;
+            keyRoot = Ui.Node("Tuslar", boardBack.transform, Top, Top, Vector2.zero, new Vector2(1180, 0));
+            string[] rows = tr ? new[] { "ERTYUIOPĞÜ", "ASDFGHJKLŞİ", "ZCVBNMÖÇ" } : new[] { "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM" };
             for (int r = 0; r < 3; r++)
                 for (int i = 0; i < rows[r].Length; i++)
                 {
                     char c = rows[r][i];
-                    var b = Ui.Button(p, Top, new Vector2((i - (rows[r].Length - 1) / 2f) * 106f, -350 - r * 98f), new Vector2(96, 88), c.ToString(), 42, Ui.Dim, () => Type(c));
+                    var b = Ui.Button(keyRoot, Top, new Vector2((i - (rows[r].Length - 1) / 2f) * 104f, -350 - r * 98f), new Vector2(95, 88), c.ToString(), 42, Ui.Dim, () => Type(c));
                     keys[c] = b.GetComponent<Image>();
                 }
-            Ui.Button(p, Bottom, new Vector2(-330, 70), new Vector2(290, 88), "SİL", 36, Ui.Panel, Erase);
-            Ui.Button(p, Bottom, new Vector2(0, 70), new Vector2(330, 88), "ONAYLA", 38, Ui.Green, Submit);
-            Ui.Button(p, Bottom, new Vector2(330, 70), new Vector2(290, 88), "KAPAT", 36, Ui.Panel, ToggleBoard);
-            boardInfo = Ui.Label(board, Mid, Mid, new Vector2(0, 385), new Vector2(1300, 50), "", 32, Color.white);
-            boardInfo.gameObject.AddComponent<Outline>().effectColor = Color.black;
         }
 
         void Type(char c) { if (sim != null && guess.Length < sim.Word.Length) guess += c; }
@@ -238,7 +288,7 @@ namespace LetterHunt
 
         public void ToggleBoard()
         {
-            if (!BoardOpen && (me == null || me.Role != Role.Hunter || sim.Phase == Phase.Over || Paused)) return;
+            if (!BoardOpen && (me == null || !sim.R.HasWord || me.Role != Role.Hunter || sim.Phase == Phase.Over || Paused)) return;
             BoardOpen = !BoardOpen;
             board.gameObject.SetActive(BoardOpen);
         }
@@ -247,9 +297,9 @@ namespace LetterHunt
         void BuildResult()
         {
             result = Screen_("Sonuc");
-            var p = Ui.Box("Panel", result, Mid, Mid, Vector2.zero, new Vector2(1150, 760), new Color(0.09f, 0.08f, 0.16f, 0.95f));
+            var p = Ui.Box("Panel", result, Mid, Mid, Vector2.zero, new Vector2(1250, 940), new Color(0.09f, 0.08f, 0.16f, 0.95f));
             resultTitle = Ui.Label(p.transform, Top, Top, new Vector2(0, -50), new Vector2(1000, 120), "", 100, Color.white);
-            resultBody = Ui.Label(p.transform, Top, Top, new Vector2(0, -185), new Vector2(1080, 380), "", 38, Color.white, TextAnchor.UpperCenter, false);
+            resultBody = Ui.Label(p.transform, Top, Top, new Vector2(0, -180), new Vector2(1180, 600), "", 33, Color.white, TextAnchor.UpperCenter, false);
             Ui.Button(p.transform, Bottom, new Vector2(-230, 85), new Vector2(400, 100), "TEKRAR OYNA", 40, Ui.Green, () => OnPlay());
             Ui.Button(p.transform, Bottom, new Vector2(230, 85), new Vector2(400, 100), "MENÜ", 40, Ui.Dim, () => OnMenu());
         }
@@ -296,13 +346,16 @@ namespace LetterHunt
             badgeBack.color = hunter ? ModelFactory.HunterCoat : Color.Lerp(ModelFactory.LetterColor(me.Letter), Color.black, 0.2f);
             if (touch) { useButton.SetActive(!hunter); catchButton.SetActive(hunter); boostButton.SetActive(hunter); boardButton.SetActive(hunter); }
             powerText.text = hunter ? "<b><color=#FFC93C>" + HunterClasses.Names[(int)me.Class] + "</color></b>\n" + HunterClasses.About[(int)me.Class] : "<b><color=#FFC93C>" + LetterPowers.Names[(int)me.Power] + "</color></b>\n" + me.Letter + " " + LetterPowers.About[(int)me.Power];
+            if (touch) boardButton.SetActive(hunter && sim.R.HasWord);
+            Watching = null; abilityCard.Max = boostCard.Max = secondCard.Max = 0f;
+            if (keysTurkish != sim.Turkish) BuildKeys(sim.Turkish);
             int n = sim.Word.Length;
             for (int i = 0; i < slots.Count; i++)
             {
                 slotBoxes[i].gameObject.SetActive(i < n);
                 slotBoxes[i].rectTransform.anchoredPosition = new Vector2((i - (n - 1) / 2f) * 126f, -96);
             }
-            clue.text = "İPUCU: " + sim.Clue + "  ·  " + n + " harfli İngilizce kelime";
+            clue.text = "İPUCU: " + sim.Clue + "  ·  " + n + (sim.Turkish ? " harfli Türkçe kelime" : " harfli İngilizce kelime");
         }
 
         public void ShowResult(int caught, int rescued, string reward)
@@ -311,8 +364,27 @@ namespace LetterHunt
             bool won = sim.Winner == me.Role;
             resultTitle.text = won ? "KAZANDIN!" : "KAYBETTİN";
             resultTitle.color = won ? Ui.Accent : Ui.Red;
-            resultBody.text = sim.WinReason + "\n\nGizli kelime: <b><color=#FFC93C>" + sim.Word + "</color></b>  =  " + WordBank.Meaning(sim.Word) + "  (" + sim.Clue + ")\nPuan:  Harfler " + sim.LetterScore + "  ·  Avcılar " + sim.HunterScore + "\nYakalama: " + caught + "   ·   Kurtarma: " + rescued + "   ·   Görev: " + sim.TasksDone + "/" + GameConfig.TaskCount + "\n<color=#8BE04E>" + reward + "</color>";
+            resultBody.text = sim.WinReason + (sim.R.HasWord ? "\n\nGizli kelime: <b><color=#FFC93C>" + sim.Word + "</color></b>  =  " + WordBank.Meaning(sim.Word) + "  (" + sim.Clue + ")" : "\n") + "\nPuan:  Harfler " + sim.LetterScore + "  ·  Avcılar " + sim.HunterScore + "\nYakalama: " + caught + "   ·   Kurtarma: " + rescued + "   ·   Görev: " + sim.TasksDone + "/" + sim.R.TasksToWin + "\n" + Awards() + "\n<color=#8BE04E>" + reward + "</color>";
             result.gameObject.SetActive(true);
+        }
+
+        /// <summary>Maçın öne çıkanları: en sinsi, en hızlı avcı, kahraman, çalışkan ve gezgin.</summary>
+        string Awards()
+        {
+            var sb = new System.Text.StringBuilder();
+            Award(sb, "En usta avcı", a => a.Catches, 1f, " yakalama");
+            Award(sb, "Kahraman", a => a.Rescues, 1f, " kurtarma");
+            Award(sb, "En sinsi harf", a => a.HiddenTime, 5f, " sn saklandı");
+            Award(sb, "En çalışkan", a => a.WorkTime, 5f, " sn görev yaptı");
+            Award(sb, "Gezgin", a => a.Distance, 50f, " m koştu");
+            return sb.ToString();
+        }
+
+        void Award(System.Text.StringBuilder sb, string title, Func<Agent, float> score, float min, string unit)
+        {
+            Agent best = null; float bs = min;
+            foreach (var a in sim.Agents) if (score(a) >= bs && (best == null || score(a) > bs)) { bs = score(a); best = a; }
+            if (best != null) sb.Append("\n<color=#FFC93C>").Append(title).Append(":</color>  ").Append(best.Human ? "<b>Sen</b>" : best.Name).Append("  ·  ").Append(Mathf.RoundToInt(bs)).Append(unit);
         }
 
         public void Toast(string s, float time = 3f) { toast.text = s; toastLeft = time; }
@@ -328,41 +400,47 @@ namespace LetterHunt
             int left = Mathf.CeilToInt(sim.TimeLeft);
             timer.text = left / 60 + ":" + (left % 60).ToString("00");
             timer.color = left <= 60 ? Ui.Red : Color.white;
-            phase.text = sim.Phase == Phase.HeadStart ? (hunter ? "Serbest kalmana " : "Avcılar gelmeden ") + Mathf.CeilToInt(GameConfig.HeadStart - sim.Time) + " sn" : sim.Training ? "ÖĞRETİCİ" : sim.Final ? "SON DAKİKA! Kaçan: " + sim.Escapes + "/" + GameConfig.EscapesToWin : "AV BAŞLADI";
+            phase.text = sim.Phase == Phase.HeadStart ? (hunter ? "Serbest kalmana " : "Avcılar gelmeden ") + Mathf.CeilToInt(sim.R.HeadStart - sim.Time) + " sn" : sim.Training ? "ÖĞRETİCİ" : sim.Final ? "SON DAKİKA! Kaçan: " + sim.Escapes + "/" + sim.R.EscapesToWin : "AV BAŞLADI";
             guideBox.gameObject.SetActive(Guide != null && !Guide.Finished && !BoardOpen);
             if (Guide != null) guideText.text = Guide.Text;
 
-            var sb = new System.Text.StringBuilder("<b>GÖREVLER " + sim.TasksDone + "/" + GameConfig.TaskCount + "</b>\n");
-            for (int i = 0; i < sim.Tasks.Count; i++)
+            var sb = new System.Text.StringBuilder(!sim.R.HasTasks ? "<b>" + Rules.Names[(int)sim.R.Mode].ToUpper(new System.Globalization.CultureInfo("tr-TR")) + "</b>\n" + Rules.About[(int)sim.R.Mode] + "\n\n" + (hunter ? "Süre bitmeden bütün harfleri yakala." : "Süre bitene kadar dayan.") : "<b>GÖREVLER " + sim.TasksDone + "/" + sim.R.TasksToWin + "</b>\n");
+            for (int i = 0; sim.R.HasTasks && i < sim.Tasks.Count; i++)
             {
                 var t = sim.Tasks[i];
                 sb.Append(ModelFactory.TaskNames[(int)t.Kind]).Append(":  ");
                 if (t.Done) sb.Append("<color=#8BE04E>tamam</color>");
                 else if (t.Open) sb.Append("<color=#4DF0FF>%").Append(Mathf.FloorToInt(t.Progress * 100)).Append("</color>");
-                else sb.Append("<color=#9AA0AE>").Append(Mathf.CeilToInt(GameConfig.TaskOpenAt[i] - sim.Time)).Append(" sn sonra</color>");
+                else sb.Append("<color=#9AA0AE>").Append(Mathf.CeilToInt(sim.TaskOpensAt(i) - sim.Time)).Append(" sn sonra</color>");
                 sb.Append('\n');
             }
             tasks.text = sb.ToString();
-            count.text = "Serbest: " + (GameConfig.LetterCount - sim.Prisoners.Count - sim.Escapes) + "   Hapiste: " + sim.Prisoners.Count + "\n<color=#8FC4FF>Harfler " + sim.LetterScore + "</color>  ·  <color=#FF8A80>Avcılar " + sim.HunterScore + "</color>";
+            count.text = "Serbest: " + sim.Agents.FindAll(a => a.Role == Role.Letter && !a.Out).Count + "   Hapiste: " + sim.Prisoners.Count + "\n<color=#8FC4FF>Harfler " + sim.LetterScore + "</color>  ·  <color=#FF8A80>Avcılar " + sim.HunterScore + "</color>";
             string jail = "";
             foreach (var p in sim.Prisoners) jail += p.Letter + " ";
             poolMini.text = jail;
 
             staminaFill.rectTransform.sizeDelta = new Vector2(412f * me.Stamina / me.MaxStamina, 18);
             staminaFill.color = me.Exhausted ? Ui.Red : Ui.Green;
-            string key = touch ? "" : "[Q] ";
+            string q = touch ? "" : "[Q] ", rk = touch ? "" : "[R] ", f = touch ? "" : "[F] ";
             bool trapper = hunter && me.Class == HunterClass.Trapper;
             string an = trapper ? "Ağ tuzağı" : hunter ? "Radar" : "Görünmezlik";
-            ability.text = me.AbilityLeft > 0 ? an + " aktif: " + me.AbilityLeft.ToString("0.0") : me.AbilityCooldown > 0 ? an + ": " + Mathf.CeilToInt(me.AbilityCooldown) + " sn" : key + an + " hazır";
+            ability.text = q + an + "\n" + (me.AbilityLeft > 0 ? "açık: " + me.AbilityLeft.ToString("0.0") : me.AbilityCooldown > 0 ? Mathf.CeilToInt(me.AbilityCooldown) + " sn" : "HAZIR");
             ability.color = me.AbilityCooldown > 0 && me.AbilityLeft <= 0 ? Ui.Soft : Ui.Accent;
+            SetCard(abilityCard, me.AbilityLeft > 0 ? 0f : me.AbilityCooldown);
 
-            string rk = touch ? "" : "[R] ";
-            boost.gameObject.SetActive(hunter);
-            boost.text = me.SpeedLeft > 0f ? "HIZLANDIN: " + me.SpeedLeft.ToString("0.0") : me.BoostCooldown > 0f ? "Hızlanma: " + Mathf.CeilToInt(me.BoostCooldown) + " sn" : (touch ? "" : "[F] ") + "Hızlanma hazır";
+            boostCard.Root.gameObject.SetActive(hunter);
+            boost.text = f + "Hızlanma\n" + (me.SpeedLeft > 0f ? "açık: " + me.SpeedLeft.ToString("0.0") : me.BoostCooldown > 0f ? Mathf.CeilToInt(me.BoostCooldown) + " sn" : "HAZIR");
             boost.color = me.SpeedLeft <= 0f && me.BoostCooldown > 0f ? Ui.Soft : Ui.Accent;
-            if (hunter) { second.text = me.ScanCooldown > 0 ? "Tarama: " + Mathf.CeilToInt(me.ScanCooldown) + " sn" : rk + "Alan taraması hazır"; second.color = me.ScanCooldown > 0 ? Ui.Soft : Ui.Accent; }
-            else if (me.SpeedLeft > 0f) { second.text = "HIZ: " + me.SpeedLeft.ToString("0.0"); second.color = ModelFactory.ItemColors[1]; }
-            else { second.text = me.Item == Item.None ? "Eşya yok, kutu bul" : rk + ModelFactory.ItemNames[(int)me.Item] + (me.ItemUses > 1 ? " x" + me.ItemUses : ""); second.color = me.Item == Item.None ? Ui.Soft : ModelFactory.ItemColors[(int)me.Item]; }
+            SetCard(boostCard, me.SpeedLeft > 0f ? 0f : me.BoostCooldown);
+            if (hunter) { second.text = rk + "Tarama\n" + (me.ScanCooldown > 0 ? Mathf.CeilToInt(me.ScanCooldown) + " sn" : "HAZIR"); second.color = me.ScanCooldown > 0 ? Ui.Soft : Ui.Accent; SetCard(secondCard, me.ScanCooldown); }
+            else
+            {
+                SetCard(secondCard, 0f);
+                if (me.Shield > 0f) { second.text = "KALKAN\n" + me.Shield.ToString("0.0"); second.color = ModelFactory.ItemColors[(int)Item.Shield]; }
+                else if (me.SpeedLeft > 0f) { second.text = "HIZ\n" + me.SpeedLeft.ToString("0.0"); second.color = ModelFactory.ItemColors[1]; }
+                else { second.text = me.Item == Item.None ? "Eşya yok\nkutu bul" : rk + ModelFactory.ItemNames[(int)me.Item] + (me.ItemUses > 1 ? " x" + me.ItemUses : "") + "\nHAZIR"; second.color = me.Item == Item.None ? Ui.Soft : ModelFactory.ItemColors[(int)me.Item]; }
+            }
 
             RefreshPrompt(hunter);
             RefreshDanger(hunter);
@@ -384,23 +462,38 @@ namespace LetterHunt
             if (hunter)
             {
                 if (me.SlowLeft > 0f) SetPrompt("Tuzağa yapıştın!", me.SlowLeft / GameConfig.TrapSlowTime);
-                else if (me.Stun > 0f) SetPrompt(me.Stun <= 1.6f ? "Toparlanıyorsun..." : "Harf hapse gönderiliyor...", 1f - me.Stun / GameConfig.CatchStun);
-                else if (sim.Prisoners.Count >= GameConfig.MinLettersToGuess && !BoardOpen) SetPrompt(touch ? "Kelimeyi tahmin edebilirsin: BULMACA" : "Kelimeyi tahmin edebilirsin: Tab", 0f);
+                else if (me.Stun > 0f) SetPrompt(me.Stun <= 1.6f ? "Toparlanıyorsun..." : "Harf hapse gönderiliyor...", 1f - me.Stun / (GameConfig.CatchStun * sim.R.StunFactor));
+                else if (me.Sabotaging) SetPrompt("Görevi bozuyorsun...", 1f - NearTask().Progress);
+                else if (NearTask() != null && NearTask().Progress > 0f && NearTask().Workers == 0) SetPrompt("E'yi basılı tut: görevi boz", 1f - NearTask().Progress);
+                else if (sim.Phase == Phase.HeadStart && !touch) SetPrompt("M: haritayı kuşbakışı gez", 0f);
+                else if (Sense()) SetPrompt("Yakında bir kıpırtı var...", 0f);
+                else if (sim.R.HasWord && sim.Prisoners.Count >= GameConfig.MinLettersToGuess && !BoardOpen) SetPrompt(touch ? "Kelimeyi tahmin edebilirsin: BULMACA" : "Kelimeyi tahmin edebilirsin: Tab", 0f);
                 else SetPrompt(null, 0f);
                 return;
             }
             if (me.Escaped) { SetPrompt("Kaçmayı başardın! Arkadaşlarını izliyorsun", 0f); return; }
             if (me.Rooted > 0f) { SetPrompt("Ağa takıldın!", me.Rooted / GameConfig.SnareRoot); return; }
             if (me.GateTime > 0f) { SetPrompt("Kapıdan kaçıyorsun, dayan!", me.GateTime / GameConfig.GateTime); return; }
-            if (me.Caught) { SetPrompt("Yakalandın! Arkadaşların seni kurtarabilir", sim.RescueProgress); return; }
+            if (me.Caught)
+            {
+                if (Watching != null) SetPrompt("İzlenen: " + Watching.Letter + "  ·  " + (touch ? "YETENEK" : "sol tık") + ": sıradaki", sim.RescueProgress);
+                else if (!me.SelfFreeUsed) SetPrompt((touch ? "GÖREV'e" : "E'ye") + " hızlı hızlı bas: kaç!", me.SelfFree);
+                else SetPrompt((touch ? "YETENEK" : "Sol tık") + ": arkadaşlarını izle", sim.RescueProgress);
+                return;
+            }
             foreach (var t in sim.Tasks)
                 if (t.Open && !t.Done && (t.Pos - me.Pos).magnitude < GameConfig.TaskRange) { SetPrompt(MiniGame.Has(t.Kind) ? (touch ? "GÖREV'e bas: " : "E'ye bas: ") + ModelFactory.TaskNames[(int)t.Kind] + " oyunu" : e + (t.Kind == TaskKind.Carry ? "çalıştır (pil getirirsen hızlanır)" : "kristali şarj et"), t.Progress); return; }
             if (sim.Prisoners.Count > 0 && (me.Pos - sim.Map.Jail).magnitude < GameConfig.RescueRange) { SetPrompt(e + sim.Prisoners[0].Letter + " harfini kurtar", sim.RescueProgress); return; }
             if (me.InHazard) { SetPrompt("Asit! Yavaşlıyorsun", 0f); return; }
             foreach (var p in sim.Map.Passages)
                 if ((p - me.Pos).magnitude < GameConfig.PassageRange) { SetPrompt(me.PassageCooldown > 0f ? "Geçit " + Mathf.CeilToInt(me.PassageCooldown) + " sn sonra açılır" : touch ? "GÖREV'e bas: gizli geçit" : "E: gizli geçide gir", 0f); return; }
-            SetPrompt(me.Revealed > 0f ? "Tarandın, saklanma işe yaramaz!" : me.Hidden ? "Gizlendin, kıpırdama" : null, 0f);
+            SetPrompt(me.Revealed > 0f ? "Tarandın, saklanma işe yaramaz!" : me.Hidden ? "Gizlendin, kıpırdama" : me.Sneaking ? "Sessiz yürüyorsun" : null, 0f);
         }
+
+        TaskStation NearTask() { foreach (var t in sim.Tasks) if (t.Open && !t.Done && (t.Pos - me.Pos).magnitude < GameConfig.TaskRange) return t; return null; }
+
+        /// <summary>Avcı, çok yakındaki saklanmış harfi sezer ama yerini görmez.</summary>
+        bool Sense() { foreach (var a in sim.Agents) if (a.Role == Role.Letter && a.Hidden && !a.Out && (a.Pos - me.Pos).magnitude < GameConfig.SenseRange) return true; return false; }
 
         /// <summary>0 güvende, 1 avcı dibinde; kalp atışı da bunu kullanır.</summary>
         public float Danger { get; private set; }
@@ -466,12 +559,12 @@ namespace LetterHunt
         {
             foreach (char raw in input.Typed)
             {
-                char c = raw == 'ı' || raw == 'i' || raw == 'İ' ? 'I' : char.ToUpperInvariant(raw);
-                if (c >= 'A' && c <= 'Z') Type(c);
+                char c = WordBank.Upper(raw, sim.Turkish);
+                if (keys.ContainsKey(c)) Type(c);
             }
             if (input.Backspace) Erase();
             if (input.Enter) Submit();
-            for (int i = 0; i < sim.Word.Length; i++) { slots[i].text = i < guess.Length ? guess[i].ToString() : i == sim.HintIndex ? sim.Word[i].ToString() : "_"; slots[i].color = i >= guess.Length && i == sim.HintIndex ? Ui.Accent : Color.white; }
+            for (int i = 0; i < sim.Word.Length; i++) { slots[i].text = i < guess.Length ? guess[i].ToString() : sim.Known[i] ? sim.Word[i].ToString() : "_"; slots[i].color = i < guess.Length ? Color.white : sim.Known[i] ? Ui.Accent : Color.white; }
             string s = "";
             foreach (var p in sim.Prisoners) s += p.Letter + "  ";
             pool.text = s.Length == 0 ? "Henüz harf yakalanmadı" : "Yakalananlar:  <color=#FFC93C>" + s + "</color>";
@@ -481,7 +574,7 @@ namespace LetterHunt
                 foreach (var p in sim.Prisoners) if (p.Letter == kv.Key) has = true;
                 kv.Value.color = has ? new Color(0.85f, 0.6f, 0.1f) : Ui.Dim;
             }
-            boardInfo.text = sim.GuessLock > 0 ? "Yanlış tahmin cezası: " + Mathf.CeilToInt(sim.GuessLock) + " sn" : "Dikkat: harflerin bazıları tuzak! Yanlış tahmin bir harfi serbest bırakır.";
+            boardInfo.text = sim.GuessLock > 0 ? "Yanlış tahmin cezası: " + Mathf.CeilToInt(sim.GuessLock) + " sn" : "Dikkat: harflerin bazıları tuzak! Yanlış tahmin bir harfi serbest bırakır ama doğru yerdeki harfleri açar.";
         }
     }
 }

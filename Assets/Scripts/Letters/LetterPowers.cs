@@ -2,6 +2,18 @@ namespace LetterHunt
 {
     public enum Power { None, Silent, Jump, TrapSense, FastWork, Rescuer, Marathon, Swift, Invisible, Lucky }
 
+    /// <summary>Türkçe harfler, benzedikleri harfin gövdesini ve gücünü kullanır; işaretleri modele ayrıca eklenir.</summary>
+    public static class ModelLetters
+    {
+        const string Marked = "ÇĞİÖŞÜ", Plain = "CGIOSU";
+        public static char Base(char l) { int i = Marked.IndexOf(l); return i < 0 ? l : Plain[i]; }
+        public static bool HasTopMark(char l) { return "ĞİÖÜ".IndexOf(l) >= 0; }
+        /// <summary>0-31 arası sıra: kayıtta harf ustalığı için.</summary>
+        public static int Index(char l) { int i = Marked.IndexOf(l); return i < 0 ? l - 'A' : 26 + i; }
+        public static char At(int i) { return i < 26 ? (char)('A' + i) : Marked[i - 26]; }
+        public const int Count = 32;
+    }
+
     /// <summary>Her harfin kendine özgü, sürekli çalışan gücü.</summary>
     public static class LetterPowers
     {
@@ -10,7 +22,7 @@ namespace LetterHunt
 
         public static Power Of(char letter)
         {
-            switch (Codes[letter - 'A'])
+            switch (Codes[ModelLetters.Base(letter) - 'A'])
             {
                 case 'S': return Power.Silent;
                 case 'J': return Power.Jump;

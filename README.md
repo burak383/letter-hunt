@@ -29,6 +29,18 @@ Sahne yoksa ya da bozulduysa üst menüden **LETTER HUNT > Sahneyi Kur ve Aç**.
 | Sol tık | Avcı: yakala |
 | Tab | Avcı: bulmaca |
 | 1-6 | Dans ve takım mesajları |
+| Ctrl veya C | Harf: sessiz yürü |
+| V | Kamera omzunu değiştir |
+| M | Avcı: beklerken haritayı gez |
+| E (avcı) | Görevi boz |
+| E'ye hızlı bas | Hapisten kaç (maçta bir kez) |
+
+## Modlar
+
+Klasik, Hızlı Maç, Bulaşma, Tek Avcı, Gece, Saklambaç ve Çılgın. Kuralları `Assets/Scripts/Multiplayer/GameModes.cs` içinde.
+Kelimeler İngilizce ya da Türkçe seçilebilir.
+
+Fikir listesi: `docs/FIKIRLER.md`. Online önerileri: `docs/ONLINE_NOTLARI.md`.
 
 ## Klasörler
 

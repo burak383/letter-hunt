@@ -32,6 +32,13 @@ namespace LetterHunt
         Tutorial guide;
         GameObject dressRoom;
         int miniTask = -1;
+        Fx fx;
+        Light sun;
+        float slow;                 // yakalama anındaki kısa ağır çekim
+        bool overview;              // avcı beklerken haritayı kuşbakışı gezer
+        Vector2 overviewPos;
+        int watching = -1;          // hapisteyken izlenen arkadaş
+        float fpsAvg = 60f, fpsCheck = 6f;
 
         void Start()
         {
@@ -62,6 +69,10 @@ namespace LetterHunt
             hud.OnMenu = OpenMenu;
             hud.OnMap = NextMap;
             hud.OnClass = () => { Save.Data.hunterClass = Save.Data.hunterClass >= 2 ? -1 : Save.Data.hunterClass + 1; Save.Write(); hud.SetClassLabel(Save.Data.hunterClass); };
+            hud.OnMode = () => { Save.Data.mode = (Save.Data.mode + 1) % Rules.Names.Length; Save.Write(); hud.SetOptionLabels(); };
+            hud.OnRole = () => { Save.Data.rolePref = (Save.Data.rolePref + 1) % 3; Save.Write(); hud.SetOptionLabels(); };
+            hud.OnLanguage = () => { Save.Data.turkish = !Save.Data.turkish; Save.Write(); hud.SetOptionLabels(); };
+            hud.OnHint = () => sim.BuyHint(me);
             hud.OnTutorial = () => StartTutorial(Role.Letter);
             hud.Panels.OnSettings = ApplySettings;
             hud.Panels.OnWardrobe = ShowDressRoom;
@@ -71,6 +82,7 @@ namespace LetterHunt
             Save.Data.map = Mathf.Clamp(Save.Data.map, -1, 3);
             hud.SetMapLabel(Save.Data.map);
             hud.SetClassLabel(Save.Data.hunterClass);
+            hud.SetOptionLabels();
             hud.OnGuess = w => sim.Guess(me, w);
             OpenMenu();
         }
@@ -112,7 +124,7 @@ namespace LetterHunt
         /// <summary>Her maçta aynı kalan şeyler: ışık, gökyüzü, uzak orman ve dağlar. Bir kez kurulur.</summary>
         void BuildScenery()
         {
-            var sun = RenderSettings.sun != null ? RenderSettings.sun : FindAnyObjectByType<Light>();
+            sun = RenderSettings.sun != null ? RenderSettings.sun : FindAnyObjectByType<Light>();
             if (sun != null)
             {
                 sun.transform.rotation = Quaternion.Euler(42f, -38f, 0f);
@@ -172,6 +184,18 @@ namespace LetterHunt
             hud.SetMapLabel(Save.Data.map);
         }
 
+        /// <summary>Hava her maçta değişir; yılbaşı döneminde kar daha sık yağar.</summary>
+        static Weather PickWeather(MapKind kind, GameMode mode, bool training)
+        {
+            if (mode == GameMode.Night) return Weather.Night;
+            if (training || kind == MapKind.Factory) return Weather.Clear;
+            var d = System.DateTime.Now;
+            bool holiday = d.Month == 12 && d.Day >= 20 || d.Month == 1 && d.Day <= 7;
+            float r = Random.value;
+            if (holiday && r < 0.45f) return Weather.Snow;
+            return r < 0.5f ? Weather.Clear : r < 0.68f ? Weather.Sunset : r < 0.82f ? Weather.Rain : r < 0.93f ? Weather.Fog : Weather.Snow;
+        }
+
         void CreateWorld(Role? human, bool training = false)
         {
             if (world != null)
@@ -186,13 +210,37 @@ namespace LetterHunt
             int seed = fixedSeed != 0 ? fixedSeed : System.Environment.TickCount & 0x7fffffff;
             var kind = training ? MapKind.Forest : Save.Data.map < 0 ? (MapKind)Random.Range(0, 4) : (MapKind)Save.Data.map;
             if (training) seed = 7;
-            sim = new MatchSim(seed, human, kind, training ? HunterClass.Runner : Save.Data.hunterClass < 0 ? (HunterClass?)null : (HunterClass)Save.Data.hunterClass, Save.Data.skill, training);
+            sim = new MatchSim(seed, human, kind, training ? HunterClass.Runner : Save.Data.hunterClass < 0 ? (HunterClass?)null : (HunterClass)Save.Data.hunterClass, Save.Data.skill, training, human.HasValue ? (GameMode)Save.Data.mode : GameMode.Classic, Save.Data.turkish);
+            var weather = PickWeather(kind, sim.R.Mode, training || !human.HasValue);
+            Fx.Mood(weather, cam);
+            fx = Fx.Create(world.transform, palette, sun, weather);
+            weatherNow = weather; overview = false; watching = -1; slow = 0f;
             ShowBackdrop(kind);
             forest = ForestView.Create(sim, world.transform, palette);
             items = ItemView.Create(sim, world.transform, palette);
             foreach (var a in sim.Agents) views.Add(CharacterView.Create(a, world.transform, palette, a.Human ? Save.Data.hat : 0, a.Human ? Save.Data.outfit : 0));
+            foreach (var v in views) Dress(v);
             caught = rescued = gained = 0;
             guide = null; miniTask = -1;
+        }
+
+        Weather weatherNow;
+
+        /// <summary>Moda göre karakter görünüşü: gece feneri, çılgın modda boy.</summary>
+        void Dress(CharacterView v)
+        {
+            if (sim.R.Mode == GameMode.Crazy) v.Scale = v.Agent.Role == Role.Hunter ? 1.35f : v.Agent.Id % 3 == 0 ? 1.4f : v.Agent.Id % 3 == 1 ? 0.65f : 1f;
+            if (weatherNow == Weather.Night && (v.Agent.Role == Role.Hunter || v.Agent.Human)) Fx.Lantern(v.transform, v.Agent.Role == Role.Hunter);
+        }
+
+        /// <summary>Bulaşma modunda harf avcıya dönüşünce modeli yenilenir.</summary>
+        void Reskin(Agent a)
+        {
+            int i = views.FindIndex(v => v.Agent == a);
+            if (i < 0) return;
+            Destroy(views[i].gameObject);
+            views[i] = CharacterView.Create(a, world.transform, palette, 0, a.Human ? Save.Data.outfit : 0);
+            Dress(views[i]);
         }
 
         /// <summary>Menünün arkasında botların kendi maçı oynar.</summary>
@@ -235,19 +283,22 @@ namespace LetterHunt
 
         void StartMatch()
         {
-            var role = Random.value < GameConfig.HunterChance ? Role.Hunter : Role.Letter;
+            var role = Save.Data.rolePref == 1 ? Role.Letter : Save.Data.rolePref == 2 ? Role.Hunter : Random.value < GameConfig.HunterChance ? Role.Hunter : Role.Letter;
+            if (!Save.Data.modesPlayed.Contains(Save.Data.mode)) Save.Data.modesPlayed.Add(Save.Data.mode);
             inMenu = false;
             CreateWorld(role);
             me = sim.Agents.Find(a => a.Human);
             rig.Yaw = me.Yaw; rig.Pitch = 16f;
             hud.ShowMatch(sim, me);
             sfx.Music((int)sim.Map.Kind);
-            hud.Toast(MapNames.All[(int)sim.Map.Kind] + "\n" + (role == Role.Letter ? "Sen " + me.Letter + " harfisin! " + (sim.Map.Kind == MapKind.Factory ? "Kutu yığınına" : sim.Map.Kind == MapKind.Park ? "Çalıya ya da balonlara" : "Çalıya") + " gir ve kıpırdama, avcılar 30 sn sonra geliyor" : "Avcısın! 30 saniye sonra serbest kalacaksın"), 6f);
+            hud.Toast(Rules.Names[(int)sim.R.Mode] + "  ·  " + MapNames.All[(int)sim.Map.Kind] + (weatherNow != Weather.Clear ? "  ·  " + Fx.WeatherNames[(int)weatherNow] : "") + "\n" + (role == Role.Letter ? "Sen " + me.Letter + " harfisin! " + (sim.Map.Kind == MapKind.Factory ? "Kutu yığınına" : sim.Map.Kind == MapKind.Park ? "Çalıya ya da balonlara" : "Çalıya") + " gir ve kıpırdama, avcılar " + (int)sim.R.HeadStart + " sn sonra geliyor" : "Avcısın! " + (int)sim.R.HeadStart + " saniye sonra serbest kalacaksın" + (touch ? "" : "  (M: haritayı gez)")), 6f);
         }
 
         void Update()
         {
             float dt = Mathf.Min(Time.deltaTime, 0.05f);
+            if (slow > 0f) { slow -= Time.deltaTime; dt *= 0.3f; }
+            Performance();
             input.Poll();
             // Tıklanan düğme seçili kalmasın; yoksa Enter/Boşluk ona bir daha basar
             var es = UnityEngine.EventSystems.EventSystem.current;
@@ -270,11 +321,17 @@ namespace LetterHunt
                 if (free)
                 {
                     rig.Look(input.Look * (Save.Data.look / 5f));
+                    if (input.Shoulder) { Save.Data.shoulder = -Save.Data.shoulder; Save.Write(); }
+                    if (input.Overview && me.Role == Role.Hunter && sim.Phase == Phase.HeadStart) { overview = !overview; overviewPos = me.Pos; }
+                    if (me.Out && (input.Catch || input.Ability)) NextFriend();
+                    cmd.Sneak = input.Sneak;
                     cmd.Emote = input.Emote;
                     cmd.Move = rig.ToWorld(input.Move);
                     cmd.Sprint = input.Sprint; cmd.Jump = input.Jump; cmd.Use = input.Use; cmd.Catch = input.Catch; cmd.Ability = input.Ability; cmd.Second = input.Second; cmd.Boost = input.Boost;
                     if (cmd.Catch && me.Role == Role.Hunter && me.CatchCooldown <= 0f && me.Stun <= 0f && sim.Phase == Phase.Hunt) me.Yaw = rig.Yaw;
                 }
+                if (sim.Phase != Phase.HeadStart) overview = false;
+                if (overview) { overviewPos += cmd.Move * (dt * 22f); overviewPos = new Vector2(Mathf.Clamp(overviewPos.x, -ForestLayout.Half, ForestLayout.Half), Mathf.Clamp(overviewPos.y, -ForestLayout.Half, ForestLayout.Half)); cmd = new PlayerInput(); }
                 TickMiniGame(dt, ref cmd);
                 me.Input = cmd;
                 sim.Tick(dt);
@@ -282,16 +339,70 @@ namespace LetterHunt
             cam.fieldOfView = Mathf.Lerp(cam.fieldOfView, me.SpeedLeft > 0f && !me.Caught ? 66f : 62f, 1f - Mathf.Exp(-7f * dt)); // hızlanınca görüş açılır
             hud.Refresh(cam, dt); // bulmaca paneli tahmini burada gönderir
             sfx.Footsteps(hud.Paused ? 0f : dt, me.Out || over ? 0f : me.Vel.magnitude, me.Grounded, me.Power == Power.Silent);
+            sfx.Tension(over ? 0f : hud.Danger, dt);
             sfx.Heartbeat(dt, over || hud.Paused ? 0f : hud.Danger);
             HandleEvents();
             TickTutorial(dt);
             if (inMenu) return;
             var target = new Vector3(me.Pos.x, me.Y, me.Pos.y);
-            // Hapisteyken kafesin dışından bak
-            rig.Follow(me.Caught ? new Vector3(0, 1f, 0) : target, me.Role == Role.Hunter ? 2.0f : 1.55f, me.Out ? null : sim.Map, dt);
-            if (me.Out) { rig.Look(new Vector2(dt * 6f, 0)); cam.transform.position -= cam.transform.forward * 5f; }
+            rig.Max = 3.6f + Save.Data.camDistance * 0.3f;
+            rig.Shoulder = 0.35f * Save.Data.shoulder;
+            Agent friend = me.Out && watching >= 0 ? sim.Agents[watching] : null;
+            if (friend != null && (friend.Out || friend.Role != me.Role)) { friend = null; watching = -1; }
+            hud.Watching = friend;
+            // Hapisteyken kafesin dışından ya da seçilen arkadaşın arkasından bak
+            if (friend != null) rig.Follow(new Vector3(friend.Pos.x, friend.Y, friend.Pos.y), 1.55f, sim.Map, dt);
+            else rig.Follow(me.Caught ? new Vector3(0, 1f, 0) : target, me.Role == Role.Hunter ? 2.0f : 1.55f, me.Out ? null : sim.Map, dt);
+            foreach (var v in views) { v.TooClose = !overview && (v.Agent == me && !me.Out || v.Agent == friend) && rig.Distance < 1.9f; v.Conceal = overview && v.Agent.Role != me.Role; }
+            if (overview)
+            {
+                cam.transform.position = new Vector3(overviewPos.x, 24f, overviewPos.y) - Quaternion.Euler(0f, rig.Yaw, 0f) * Vector3.forward * 12f;
+                cam.transform.rotation = Quaternion.Euler(62f, rig.Yaw, 0f);
+            }
+            else if (me.Out && friend == null) { rig.Look(new Vector2(dt * 6f, 0)); cam.transform.position -= cam.transform.forward * 5f; }
+            if (!hud.Paused) foreach (var v in views) if (!v.Conceal) fx.Dust(v.Agent, dt);
             Draw(dt, me.Role, target);
         }
+
+        /// <summary>Hapisteyken sıradaki serbest arkadaşı izle.</summary>
+        void NextFriend()
+        {
+            for (int i = 1; i <= sim.Agents.Count; i++)
+            {
+                int k = (Mathf.Max(watching, 0) + i) % sim.Agents.Count;
+                if (sim.Agents[k].Role == me.Role && !sim.Agents[k].Out) { watching = k; return; }
+            }
+            watching = -1;
+        }
+
+        /// <summary>FPS göstergesi; telefonda uzun süre takılırsa çizim çözünürlüğünü kademe kademe düşürür.</summary>
+        void Performance()
+        {
+            fpsAvg = Mathf.Lerp(fpsAvg, 1f / Mathf.Max(0.001f, Time.unscaledDeltaTime), 0.04f);
+            hud.ShowFps(Save.Data.showFps ? Mathf.RoundToInt(fpsAvg) : -1);
+            fpsCheck -= Time.unscaledDeltaTime;
+            if (fpsCheck > 0f) return;
+            fpsCheck = 4f;
+            if (!Application.isMobilePlatform || Application.isEditor || fpsAvg > 35f) return;
+            var rp = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            var scale = rp == null ? null : rp.GetType().GetProperty("renderScale");
+            if (scale == null || !scale.CanWrite) return;
+            float now = (float)scale.GetValue(rp, null);
+            if (now > 0.62f) scale.SetValue(rp, now - 0.1f, null);
+        }
+
+        /// <summary>Titreşim: telefonda cihaz, gamepad'de motorlar.</summary>
+        void Buzz()
+        {
+#if UNITY_IOS || UNITY_ANDROID
+            if (!Save.Data.noShake) Handheld.Vibrate();
+#endif
+        }
+
+        static Vector3 At(Agent a, float y = 1f) { return new Vector3(a.Pos.x, a.Y + y, a.Pos.y); }
+
+        /// <summary>Yakalanan harf kafese ışınlandığı için efekt eski yerinde patlar.</summary>
+        Vector3 Seen(Agent a) { foreach (var v in views) if (v.Agent == a) return v.transform.position + Vector3.up; return At(a); }
 
         void MenuCamera(float dt)
         {
@@ -306,7 +417,7 @@ namespace LetterHunt
             sim.Tick(dt);
             if (sim.Phase == Phase.Over) { CreateWorld(null); return; }
             foreach (var e in sim.Events)
-                if (e.Kind == EventKind.Caught) PlaySwing(e.Who); else if (e.Kind == EventKind.Scan) items.Pulse(e.Who.Pos, sim.ScanRadiusOf(e.Who));
+                if (e.Kind == EventKind.Caught) PlaySwing(e.Index); else if (e.Kind == EventKind.Scan) items.Pulse(e.Who.Pos, sim.ScanRadiusOf(e.Who));
             sim.Events.Clear();
             float t = Time.time * 0.05f;
             cam.transform.position = new Vector3(Mathf.Sin(t) * 26f, 15f, Mathf.Cos(t) * 26f);
@@ -318,6 +429,7 @@ namespace LetterHunt
         {
             foreach (var v in views) v.Refresh(hud.Paused ? 0f : dt, v.Agent.Role == side, cam.transform.position);
             forest.Refresh(focus);
+            fx.Refresh(hud.Paused ? 0f : dt, cam.transform.position, sim.Time / sim.R.MatchTime);
             items.Refresh(hud.Paused ? 0f : dt, side == Role.Hunter, cam.transform.position, me);
         }
 
@@ -339,12 +451,9 @@ namespace LetterHunt
             hud.Mini.Tick(dt, task.Progress, input);
         }
 
-        void PlaySwing(Agent victim)
+        void PlaySwing(int hunterId)
         {
-            CharacterView best = null; float bd = 1e9f;
-            foreach (var v in views)
-                if (v.Agent.Role == Role.Hunter && v.Agent.Stun > GameConfig.CatchStun - 0.2f && v.Agent.CatchCooldown < bd) { bd = v.Agent.CatchCooldown; best = v; }
-            if (best != null) best.PlayCatch();
+            foreach (var v in views) if (v.Agent.Id == hunterId) v.PlayCatch();
         }
 
         void HandleEvents()
@@ -358,19 +467,39 @@ namespace LetterHunt
                 {
                     case EventKind.HuntersReleased: hud.Toast("AVCILAR SERBEST!"); sfx.Horn(); break;
                     case EventKind.TaskOpened: if (!sim.Training) hud.Toast("Yeni görev: " + ModelFactory.TaskNames[(int)sim.Tasks[e.Index].Kind] + (hunter ? " (harfler oraya gelecek)" : "")); sfx.Tick(); break;
-                    case EventKind.TaskDone: hud.Toast(ModelFactory.TaskNames[(int)sim.Tasks[e.Index].Kind] + " görevi tamamlandı!"); if (!hunter && (sim.Tasks[e.Index].Pos - me.Pos).magnitude < 4f) Reward(20); if (hunter) sfx.Bad(); else sfx.Good(); break;
+                    case EventKind.TaskDone: { var tp = sim.Tasks[e.Index].Pos; fx.Burst(new Vector3(tp.x, 1.6f, tp.y), ModelFactory.TaskDoneColor, 24, 5f); } hud.Toast(ModelFactory.TaskNames[(int)sim.Tasks[e.Index].Kind] + " görevi tamamlandı!"); if (!hunter && (sim.Tasks[e.Index].Pos - me.Pos).magnitude < 4f) Reward(20); if (hunter) sfx.Bad(); else sfx.Good(); break;
                     case EventKind.Caught:
                         caught++;
-                        PlaySwing(e.Who);
+                        PlaySwing(e.Index);
                         sfx.Pop();
-                        if (e.Index == me.Id) { Reward(15); Quest(QuestType.Catch); }
+                        CatchFx(e);
+                        if (e.Index == me.Id) { Reward(15); Quest(QuestType.Catch); if (!sim.Training) Save.Data.catches++; }
                         hud.Toast(e.Who == me ? "Yakalandın! Kurtarılmayı bekle" : e.Who.Letter + " yakalandı");
                         if (hunter) sfx.Good(); else sfx.Bad();
                         break;
+                    case EventKind.Infected:
+                        caught++;
+                        PlaySwing(e.Index); sfx.Pop(); CatchFx(e);
+                        Reskin(e.Who);
+                        if (e.Index == me.Id) { Reward(15); Quest(QuestType.Catch); Save.Data.catches++; }
+                        if (e.Who == me) { hud.ShowMatch(sim, me); hud.Toast("Avcıya dönüştün! Şimdi harfleri yakala", 4f); hunter = true; }
+                        else hud.Toast(e.Who.Letter + " avcıya dönüştü!");
+                        break;
+                    case EventKind.ShieldBroken:
+                        fx.Burst(At(e.Who), new Color(0.37f, 0.85f, 1f), 18);
+                        sfx.Snap();
+                        if (e.Who == me) { hud.Toast("Kalkanın seni kurtardı, kaç!"); rig.Shake(0.25f); } else if (e.Index == me.Id) hud.Toast("Kalkana çarptın!");
+                        break;
+                    case EventKind.SelfFreed:
+                        if (e.Who == me) { watching = -1; rig.Yaw = me.Yaw; hud.Toast("Kafesten sıyrıldın, kaç!"); sfx.Good(); } else { hud.Toast(e.Who.Letter + " kafesten kaçtı!"); if (hunter) sfx.Bad(); }
+                        break;
+                    case EventKind.HintBought: if (hunter) { hud.Toast("Kelimenin " + (e.Index + 1) + ". harfi açıldı  (-" + GameConfig.HintCost + " puan)", 3f); sfx.Good(); } break;
                     case EventKind.Rescued:
+                        fx.Burst(At(e.Who), new Color(0.55f, 0.88f, 0.31f), 14);
+                        sfx.Voice(e.Who.Letter, true);
                         rescued++;
-                        if (e.Index == me.Id) { Reward(25); Quest(QuestType.Rescue); }
-                        if (e.Who == me) { rig.Yaw = me.Yaw; hud.Toast("Kurtarıldın, kaç!"); } else hud.Toast(e.Who.Letter + " kurtarıldı!");
+                        if (e.Index == me.Id) { Reward(25); Quest(QuestType.Rescue); if (!sim.Training) Save.Data.rescues++; }
+                        if (e.Who == me) { watching = -1; rig.Yaw = me.Yaw; hud.Toast("Kurtarıldın, kaç!"); } else hud.Toast(e.Who.Letter + " kurtarıldı!");
                         if (hunter) sfx.Bad(); else sfx.Good();
                         break;
                     case EventKind.WrongWord:
@@ -382,17 +511,17 @@ namespace LetterHunt
                         if (e.Who == me) sfx.Whoosh();
                         break;
                     case EventKind.ItemTaken: if (e.Who == me) { hud.Toast(ModelFactory.ItemNames[e.Index] + " aldın!", 2f); sfx.Good(); } break;
-                    case EventKind.ItemUsed: if (e.Who == me) { hud.Toast(ModelFactory.ItemNames[e.Index] + (e.Index == (int)Item.Trap ? " kuruldu" : " kullanıldı"), 2f); sfx.Whoosh(); Quest(QuestType.Items); lastTrick = Time.time; } break;
+                    case EventKind.ItemUsed: if (e.Who == me) { hud.Toast(ModelFactory.ItemNames[e.Index] + (e.Index == (int)Item.Trap ? " kuruldu" : " kullanıldı"), 2f); sfx.Whoosh(); fx.Burst(At(me, 0.6f), ModelFactory.ItemColors[e.Index], 10, 3f); Quest(QuestType.Items); lastTrick = Time.time; } break;
                     case EventKind.Boost:
                         if (e.Who == me) sfx.Whoosh();
                         else if (!hunter && !me.Caught && (e.Who.Pos - me.Pos).magnitude < 14f) { hud.Toast("Avcı hızlandı, kaç!", 2f); sfx.Bad(); }
                         break;
                     case EventKind.Trapped:
-                        if (e.Who == me) { hud.Toast("Tuzağa bastın, yavaşladın!"); sfx.Bad(); } else if (!hunter) { hud.Toast("Bir avcı tuzağa bastı!"); sfx.Good(); if (Time.time - lastTrick < 60f) { Reward(15); Quest(QuestType.Trick); } }
+                        if (e.Who == me) { hud.Toast("Tuzağa bastın, yavaşladın!"); sfx.Bad(); } else if (!hunter) { hud.Toast("Bir avcı tuzağa bastı!"); sfx.Good(); if (Time.time - lastTrick < 60f) { Reward(15); Quest(QuestType.Trick); Save.Data.tricks++; } }
                         break;
                     case EventKind.DecoyPopped:
                         foreach (var v in views) if (v.Agent == e.Who) v.PlayCatch();
-                        if (e.Who == me) { hud.Toast("Bu " + e.Text + " sahteymiş!"); sfx.Bad(); } else if (!hunter) { hud.Toast("Avcı sahte harfe kandı!"); sfx.Good(); if (e.Text == me.Letter.ToString()) { Reward(15); Quest(QuestType.Trick); } }
+                        if (e.Who == me) { hud.Toast("Bu " + e.Text + " sahteymiş!"); sfx.Bad(); } else if (!hunter) { hud.Toast("Avcı sahte harfe kandı!"); sfx.Good(); if (e.Text == me.Letter.ToString()) { Reward(15); Quest(QuestType.Trick); Save.Data.tricks++; } }
                         break;
                     case EventKind.Passage: if (e.Who == me) { rig.Yaw = Mathf.Atan2(-me.Pos.x, -me.Pos.y) * Mathf.Rad2Deg; hud.Toast("Gizli geçitten çıktın", 2f); sfx.Whoosh(); } break;
                     case EventKind.Scan:
@@ -401,12 +530,12 @@ namespace LetterHunt
                         else if (!hunter && me.Revealed > 0f) { hud.Toast("Tarandın, avcılar seni görüyor!"); sfx.Bad(); }
                         break;
                     case EventKind.FinalMinute:
-                        hud.Toast(hunter ? "SON DAKİKA! Kaçış kapısı açıldı, " + GameConfig.EscapesToWin + " harf kaçarsa kaybedersin" : "SON DAKİKA! Yeşil kapıya koş, " + GameConfig.EscapesToWin + " harf kaçarsa kazanırsınız", 5f);
+                        hud.Toast(hunter ? "SON DAKİKA! Kaçış kapısı açıldı, " + sim.R.EscapesToWin + " harf kaçarsa kaybedersin" : "SON DAKİKA! Yeşil kapıya koş, " + sim.R.EscapesToWin + " harf kaçarsa kazanırsınız", 5f);
                         sfx.Horn(); sfx.Hurry(true);
                         break;
                     case EventKind.Escaped:
-                        hud.Toast(e.Who == me ? "KAÇTIN!" : e.Who.Letter + " kapıdan kaçtı! (" + sim.Escapes + "/" + GameConfig.EscapesToWin + ")");
-                        if (e.Who == me) { Reward(40); Quest(QuestType.Escape); }
+                        hud.Toast(e.Who == me ? "KAÇTIN!" : e.Who.Letter + " kapıdan kaçtı! (" + sim.Escapes + "/" + sim.R.EscapesToWin + ")");
+                        if (e.Who == me) { Reward(40); Quest(QuestType.Escape); Save.Data.escapes++; }
                         if (hunter) sfx.Bad(); else sfx.Good();
                         break;
                     case EventKind.Emote:
@@ -419,7 +548,7 @@ namespace LetterHunt
                         break;
                     case EventKind.PartTaken: if (e.Who == me) { hud.Toast("Pili aldın, görev noktasına götür", 3f); sfx.Good(); } break;
                     case EventKind.PartDelivered: if (e.Who == me) { hud.Toast("Pil takıldı! +%25"); sfx.Good(); Reward(15); } break;
-                    case EventKind.WordSolved: if (hunter) { Reward(60); Quest(QuestType.Solve); } break;
+                    case EventKind.WordSolved: if (hunter) { Reward(60); Quest(QuestType.Solve); if (!sim.Training) Save.Data.solves++; } break;
                     case EventKind.HintLetter: if (hunter) { hud.Toast("Yeni ipucu: kelimenin " + (e.Index + 1) + ". harfi açıldı", 4f); sfx.Good(); } break;
                     case EventKind.Radar: if (e.Who == me) sfx.Tick(); break;
                     case EventKind.Invisible: if (e.Who == me) sfx.Whoosh(); break;
@@ -427,16 +556,20 @@ namespace LetterHunt
             if (sim.Training) return; // öğreticide sonuç ekranı yok
             if (sim.Phase == Phase.Over && !resultShown)
             {
-                resultShown = true;
+                resultShown = true; overview = false;
                 bool won = sim.Winner == me.Role;
                 int before = Save.Level;
                 hud.Mini.Close();
                 Reward(won ? 150 : 50);
                 Save.Data.matches++;
-                if (won) Save.Data.wins++;
-                Save.LearnWord(sim.Word);
+                if (won) { Save.Data.wins++; if (me.Role == Role.Hunter) Save.Data.hunterWins++; else Save.Data.letterWins++; }
+                if (sim.R.HasWord) Save.LearnWord(sim.Word);
+                if (me.Id < sim.R.LetterCount) Save.Data.mastery[ModelLetters.Index(me.Letter)] += gained;
+                if (won) for (int i = 0; i < 4; i++) fx.Burst(cam.transform.position + cam.transform.forward * 4f + Random.insideUnitSphere * 1.5f, ModelFactory.LetterColor((char)('A' + i * 3)), 16, 4f, 0.1f, 1.6f);
                 string quest = Save.Progress(QuestType.Play);
                 if (won) quest = Save.Progress(QuestType.Win) ?? quest;
+                string badge = Save.CheckBadges();
+                if (badge != null) quest = (quest == null ? "" : quest + "\n") + "Yeni başarım: " + badge + "  +100 XP";
                 Save.Write();
                 hud.ShowResult(caught, rescued, "+" + gained + " XP" + (Save.Level > before ? "   ·   SEVİYE ATLADIN: " + Save.Level + "!" : "") + (quest != null ? "\n" + quest : ""));
                 sfx.Hurry(false);
@@ -444,6 +577,18 @@ namespace LetterHunt
             }
             else if (sim.Phase != Phase.Over) resultShown = false;
         }
+        /// <summary>Yakalama anı: parça patlaması, sarsıntı ve oyuncu işin içindeyse kısa ağır çekim.</summary>
+        void CatchFx(GameEvent e)
+        {
+            var p = Seen(e.Who);
+            fx.Burst(p, ModelFactory.LetterColor(e.Who.Letter), 26, 5f);
+            sfx.Voice(e.Who.Letter, false);
+            float d = (p - cam.transform.position).magnitude;
+            bool mine = e.Who == me || e.Index == me.Id;
+            if (mine) { slow = 0.35f; Buzz(); }
+            if (d < 20f) rig.Shake(mine ? 0.5f : 0.2f);
+        }
+
         float lastTrick = -99f;
         bool resultShown;
     }
