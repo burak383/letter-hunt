@@ -1,0 +1,46 @@
+# Unity'nin kendi ürettiği klasörler (yeniden oluşur)
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+sysinfo.txt
+crashlytics-build.properties
+
+# Kod düzenleyici dosyaları
+.vs/
+.vscode/
+.idea/
+.gradle/
+ExportedObj/
+*.csproj
+*.sln
+*.slnx
+*.user
+*.userprefs
+*.suo
+
+# Oyun çıktıları
+*.apk
+*.aab
+*.ipa
+*.unitypackage
+*.app
+
+# GİZLİ: imza anahtarları ve parolalar asla yüklenmez
+*.keystore
+*.jks
+*.p12
+*.p8
+*.mobileprovision
+google-services.json
+GoogleService-Info.plist
+.env
+.env.*
