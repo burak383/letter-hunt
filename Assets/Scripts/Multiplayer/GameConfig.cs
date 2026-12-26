@@ -57,6 +57,16 @@ namespace LetterHunt
         // Koşan harflerin izi; yalnızca avcılar görür
         public const float TrackLife = 9f, TrackStep = 1.15f;
 
+        // Yeni eşyalar
+        public const float SmokeTime = 7f, SmokeRadius = 3.4f, ShieldTime = 10f, OrbRange = 9f, PadJump = 11f;
+        // Eğilerek yürüme, yan yana dinlenme, sesli harflerin ortak gücü
+        public const float SneakSpeed = 2.6f, PairRange = 4f, PairRegen = 1.3f, VowelBonus = 0.25f;
+        // Hapisten kendi başına kurtulma (maçta bir kez)
+        public const float SelfFreeStep = 0.045f, SelfFreeDecay = 0.07f;
+        // Avcı: sabotaj, birlikte tarama, yakalayınca hızlanma, ipucu satın alma
+        public const float SabotageRate = 0.02f, TeamScan = 1.25f, CatchRefund = 4f, SenseRange = 5f;
+        public const int HintCost = 100;
+
         // Son dakika modu
         public const float FinalTime = 60f, FinalHunterSpeed = 1.05f, GateRange = 2.2f, GateTime = 3.5f;
         public const int EscapesToWin = 3;

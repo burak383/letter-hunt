@@ -10,11 +10,11 @@ namespace LetterHunt
     {
         // Dokunmatik arayüz bu alanları doldurur (bkz. TouchControls)
         public Vector2 TouchMove, TouchLook;
-        public bool TouchSprint, TouchJump, TouchUse, TouchCatch, TouchAbility, TouchSecond, TouchBoost;
+        public bool TouchSneak, TouchSprint, TouchJump, TouchUse, TouchCatch, TouchAbility, TouchSecond, TouchBoost;
         public int TouchEmote;
 
         public Vector2 Move, Look;
-        public bool Sprint, Jump, Use, Catch, Ability, Second, Boost, Board, Menu, Enter, Backspace;
+        public bool Sneak, Shoulder, Overview, Sprint, Jump, Use, Catch, Ability, Second, Boost, Board, Menu, Enter, Backspace;
         public bool UsePressed;
         public int Emote;
         bool usedBefore;
@@ -43,6 +43,9 @@ namespace LetterHunt
                 Move.x += (k.dKey.isPressed || k.rightArrowKey.isPressed ? 1 : 0) - (k.aKey.isPressed || k.leftArrowKey.isPressed ? 1 : 0);
                 Move.y += (k.wKey.isPressed || k.upArrowKey.isPressed ? 1 : 0) - (k.sKey.isPressed || k.downArrowKey.isPressed ? 1 : 0);
                 Sprint |= k.leftShiftKey.isPressed;
+                Sneak |= k.leftCtrlKey.isPressed || k.cKey.isPressed;
+                Shoulder |= k.vKey.wasPressedThisFrame;
+                Overview |= k.mKey.wasPressedThisFrame;
                 Jump |= k.spaceKey.wasPressedThisFrame;
                 Use |= k.eKey.isPressed;
                 Ability |= k.qKey.wasPressedThisFrame;
@@ -63,6 +66,8 @@ namespace LetterHunt
                 Move += g.leftStick.ReadValue();
                 Look += g.rightStick.ReadValue() * (Time.deltaTime * 170f);
                 Sprint |= g.leftTrigger.isPressed || g.leftStickButton.isPressed;
+                Sneak |= g.leftShoulder.isPressed;
+                Shoulder |= g.rightStickButton.wasPressedThisFrame;
                 Jump |= g.buttonSouth.wasPressedThisFrame;
                 Use |= g.buttonWest.isPressed;
                 Catch |= g.rightTrigger.wasPressedThisFrame;
@@ -83,6 +88,9 @@ namespace LetterHunt
             Typed = Input.inputString;
             Move += new Vector2(Input.GetAxisRaw("Horizontal"), Input.GetAxisRaw("Vertical"));
             Sprint |= Input.GetKey(KeyCode.LeftShift);
+            Sneak |= Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.C);
+            Shoulder |= Input.GetKeyDown(KeyCode.V);
+            Overview |= Input.GetKeyDown(KeyCode.M);
             Jump |= Input.GetKeyDown(KeyCode.Space);
             Use |= Input.GetKey(KeyCode.E);
             Ability |= Input.GetKeyDown(KeyCode.Q);
@@ -104,7 +112,7 @@ namespace LetterHunt
         void Clear()
         {
             Move = Look = Vector2.zero;
-            Sprint = Jump = Use = Catch = Ability = Second = Boost = Board = Menu = Enter = Backspace = false;
+            Sneak = Shoulder = Overview = Sprint = Jump = Use = Catch = Ability = Second = Boost = Board = Menu = Enter = Backspace = false;
         }
 
         void Touch()
@@ -112,6 +120,7 @@ namespace LetterHunt
             Move = Vector2.ClampMagnitude(Move + TouchMove, 1f);
             Look += TouchLook; TouchLook = Vector2.zero;
             Sprint |= TouchSprint || TouchMove.magnitude > 0.97f;
+            Sneak |= TouchSneak;
             Use |= TouchUse;
             Jump |= TouchJump; TouchJump = false;
             Catch |= TouchCatch; TouchCatch = false;

@@ -13,6 +13,16 @@ namespace LetterHunt
         bool wasCaught;
         Vector3 catchSpot;
         bool ghosted;
+        Palette palette;
+
+        /// <summary>Çılgın modda dev ya da minik karakter.</summary>
+        public float Scale = 1f;
+        /// <summary>Kamera dibine girince yalnızca gölge kalır.</summary>
+        public bool TooClose;
+        /// <summary>Kuşbakışı gezerken harflerin yeri belli olmasın.</summary>
+        public bool Conceal;
+        bool shadowOnly;
+        GameObject bubble;
 
         public static CharacterView Create(Agent a, Transform parent, Palette pal, int hat = 0, int outfit = 0)
         {
@@ -26,7 +36,7 @@ namespace LetterHunt
         void Build(Agent a, Palette pal, int hat, int outfit)
         {
             int suit = outfit > 0 ? outfit + 1 : a.Id & 1;
-            Agent = a;
+            Agent = a; palette = pal;
             bool letter = a.Role == Role.Letter;
             figure = new GameObject("Figur").transform; // harf düz okunsun diye bütün figür yansıtılabilir
             figure.SetParent(transform, false);
@@ -109,9 +119,9 @@ namespace LetterHunt
                 else if (Agent.Emote == 2) armR.localRotation = Quaternion.Euler(-165f, 0, Mathf.Sin(beat * 1.2f) * 35f); // el salla
                 else transform.rotation *= Quaternion.Euler(0, 180f, Mathf.Sin(beat * 1.6f) * 12f);                        // alay: dönüp kıvırt
             }
-            float crouch = Agent.Hidden ? 0.72f + Mathf.Sin(Time.time * 7f) * 0.015f : 1f;
+            float crouch = Agent.Sneaking && !Agent.Hidden ? 0.8f : Agent.Hidden ? 0.72f + Mathf.Sin(Time.time * 7f) * 0.015f : 1f;
             squash = Mathf.Lerp(squash, crouch, 1f - Mathf.Exp(-10f * dt));
-            transform.localScale = new Vector3(pop, squash * pop, pop);
+            transform.localScale = new Vector3(pop, squash * pop, pop) * Scale;
             float bob = Mathf.Abs(Mathf.Sin(phase)) * Mathf.Clamp01(speed / 5f) * 0.09f;
             body.localPosition = new Vector3(0, bob, 0);
             if (dance && Agent.Emote == 1) body.localPosition += Vector3.up * Mathf.Abs(Mathf.Sin(beat)) * 0.12f;
@@ -131,8 +141,21 @@ namespace LetterHunt
             }
 
             bool inv = Agent.Invisible;
-            bool show = (!inv || friendly) && !Agent.Escaped;
+            bool show = (!inv || friendly) && !Agent.Escaped && !Conceal;
             for (int i = 0; i < renderers.Length; i++) if (renderers[i].enabled != show) renderers[i].enabled = show;
+            if (shadowOnly != TooClose)
+            {
+                shadowOnly = TooClose;
+                for (int i = 0; i < renderers.Length; i++) renderers[i].shadowCastingMode = shadowOnly ? UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly : UnityEngine.Rendering.ShadowCastingMode.On;
+            }
+            // Kalkan: karakterin çevresinde dönen boncuklar
+            bool shield = Agent.Shield > 0f && show && !TooClose;
+            if (shield && bubble == null) { bubble = ModelFactory.ShieldModel().ToObject("Kalkan", transform, palette); }
+            if (bubble != null)
+            {
+                if (bubble.activeSelf != shield) bubble.SetActive(shield);
+                bubble.transform.localRotation = Quaternion.Euler(0f, Time.time * 220f, 0f);
+            }
             if (ghosted != inv)
             {
                 ghosted = inv;

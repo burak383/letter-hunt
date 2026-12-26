@@ -5,10 +5,10 @@ namespace LetterHunt
 {
     public enum Role { Letter, Hunter }
     public enum Phase { HeadStart, Hunt, Over }
-    public enum EventKind { HuntersReleased, Caught, Rescued, TaskOpened, TaskDone, WrongWord, WordSolved, TimeUp, Radar, Invisible, CatchMiss, ItemTaken, ItemUsed, Boost, Trapped, DecoyPopped, Passage, Scan, HintLetter, FinalMinute, Escaped, SnareSet, Snared, PartTaken, PartDelivered, RoundWon, Emote }
+    public enum EventKind { HuntersReleased, Caught, Rescued, TaskOpened, TaskDone, WrongWord, WordSolved, TimeUp, Radar, Invisible, CatchMiss, ItemTaken, ItemUsed, Boost, Trapped, DecoyPopped, Passage, Scan, HintLetter, FinalMinute, Escaped, SnareSet, Snared, PartTaken, PartDelivered, RoundWon, Emote, Infected, ShieldBroken, SelfFreed, HintBought }
     public enum HunterClass { Runner, Tracker, Trapper }
     public enum TaskKind { Crystal, Wires, Code, Timing, Carry }
-    public enum Item { None, Speed, Energy, Trap, Decoy }
+    public enum Item { None, Speed, Energy, Trap, Decoy, Smoke, Shield, Orb, Pad }
     public enum GuessResult { Correct, Wrong, NeedMoreLetters, Locked, NotAllowed }
 
     public struct GameEvent { public EventKind Kind; public Agent Who; public int Index; public string Text; }
@@ -17,7 +17,7 @@ namespace LetterHunt
     public struct PlayerInput
     {
         public Vector2 Move;      // dünya yönünde, uzunluğu en fazla 1
-        public bool Sprint, Jump, Use, Catch, Ability, Second, Boost;
+        public bool Sneak, Sprint, Jump, Use, Catch, Ability, Second, Boost;
         public int Emote; // 1-6; 0: yok
         // Second: harfte eşya, avcıda alan taraması
     }
@@ -33,7 +33,12 @@ namespace LetterHunt
         public float Y, VelY, Yaw;
         public float Stamina;
         public bool Exhausted, Sprinting, Grounded = true;
-        public bool Caught, Hidden, Working, InHazard;
+        public bool Caught, Hidden, Working, InHazard, Sneaking, Paired, Sabotaging, Infected, UseHeld, SelfFreeUsed;
+        public float Shield, SelfFree;
+        public int MissStreak;
+        // Maç sonu ödülleri için sayaçlar
+        public int Catches, Rescues; public float HiddenTime, WorkTime, Distance;
+        public bool Vowel { get { return "AEIİOÖUÜ".IndexOf(Letter) >= 0; } }
         public Item Item;
         public HunterClass Class;
         public Power Power;
@@ -52,6 +57,7 @@ namespace LetterHunt
 
     public class ItemBox { public Vector2 Pos; public float Respawn; public bool Ready { get { return Respawn <= 0f; } } }
     public class Trap { public Vector2 Pos; }
+    public class Smoke { public Vector2 Pos; public float Life; }
     public class Decoy { public Agent Body; public float Life; public Vector2 Dir; }
     public class CarryPart { public Vector2 Pos; public int Task; public Agent Carrier; public bool Done; }
     public struct Track { public Vector2 Pos; public float Yaw, Age; }
@@ -73,6 +79,12 @@ namespace LetterHunt
         public readonly List<ItemBox> Boxes = new List<ItemBox>();
         public readonly List<Trap> Traps = new List<Trap>();
         public readonly List<Decoy> Decoys = new List<Decoy>();
+        public readonly List<Smoke> Smokes = new List<Smoke>();
+        public readonly List<Vector2> Pads = new List<Vector2>();
+        public readonly Rules R;
+        public readonly bool Turkish;
+        /// <summary>Avcılara açılmış harf yerleri (ipucu, satın alma ya da yanlış tahminde doğru yer).</summary>
+        public readonly bool[] Known;
         public readonly List<Track> Tracks = new List<Track>();
         public int LetterScore { get; private set; }
         public int HunterScore { get; private set; }
@@ -94,30 +106,31 @@ namespace LetterHunt
         public float RescueProgress { get; private set; }
         public float GuessLock { get; private set; }
         public int TasksDone { get; private set; }
-        public float TimeLeft { get { return Mathf.Max(0f, GameConfig.MatchTime - Time); } }
+        public float TimeLeft { get { return Mathf.Max(0f, R.MatchTime - Time); } }
 
         readonly List<BotBrain> bots = new List<BotBrain>();
         float botGuessTimer;
 
         /// <param name="human">İnsan oyuncunun takımı; null ise herkes bot (denge testi).</param>
-        public MatchSim(int seed, Role? human, MapKind map = MapKind.Forest, HunterClass? hunterClass = null, int skill = 1, bool training = false)
+        public MatchSim(int seed, Role? human, MapKind map = MapKind.Forest, HunterClass? hunterClass = null, int skill = 1, bool training = false, GameMode mode = GameMode.Classic, bool turkish = false)
         {
+            R = Rules.Of(training ? GameMode.Classic : mode); Turkish = turkish;
             Training = training; Skill = skill; humanRole = human;
             Rng = new System.Random(seed);
             Map = new ForestLayout(seed, map);
             Nav = new NavGrid(Map);
-            var entry = WordBank.Words[Rng.Next(WordBank.Words.Count)];
-            Word = entry.Word; Clue = entry.Clue;
+            var entry = WordBank.Pick(Rng, turkish, R.MinWord, R.MaxWord);
+            Word = entry.Word; Clue = entry.Clue; Known = new bool[Word.Length];
 
-            var letters = WordBank.DealLetters(Word, GameConfig.LetterCount, Rng);
-            for (int i = 0; i < GameConfig.LetterCount; i++)
+            var letters = WordBank.DealLetters(Word, R.LetterCount, Rng, turkish);
+            for (int i = 0; i < R.LetterCount; i++)
                 Spawn(Role.Letter, letters[i], Map.LetterSpawns[i], human == Role.Letter && i == 0);
-            for (int i = 0; i < GameConfig.HunterCount; i++)
+            for (int i = 0; i < R.HunterCount; i++)
                 Spawn(Role.Hunter, ' ', new Vector2(i == 0 ? -4.2f : 4.2f, 0f), human == Role.Hunter && i == 0);
             HintIndex = -1;
             var first = hunterClass ?? (HunterClass)Rng.Next(3);
-            Agents[GameConfig.LetterCount].Class = first;
-            Agents[GameConfig.LetterCount + 1].Class = (HunterClass)(((int)first + 1 + Rng.Next(2)) % 3);
+            Agents[R.LetterCount].Class = first;
+            if (R.HunterCount > 1) Agents[R.LetterCount + 1].Class = (HunterClass)(((int)first + 1 + Rng.Next(2)) % 3);
             foreach (var a in Agents) a.Stamina = a.MaxStamina;
             foreach (var p in Map.ItemSpots) Boxes.Add(new ItemBox { Pos = p });
             foreach (var p in Map.Stations) Tasks.Add(new TaskStation { Pos = p });
@@ -131,7 +144,7 @@ namespace LetterHunt
         void Spawn(Role role, char letter, Vector2 pos, bool human)
         {
             var a = new Agent { Id = Agents.Count, Role = role, Letter = letter, Pos = pos, Human = human };
-            a.Name = human ? "Sen" : role == Role.Letter ? letter.ToString() : "Avcı " + (Agents.Count - GameConfig.LetterCount + 1);
+            a.Name = human ? "Sen" : role == Role.Letter ? letter.ToString() : "Avcı " + (Agents.Count - R.LetterCount + 1);
             if (role == Role.Letter) a.Power = LetterPowers.Of(letter);
             a.Yaw = Mathf.Atan2(pos.x, pos.y) * Mathf.Rad2Deg;
             Agents.Add(a);
@@ -148,22 +161,23 @@ namespace LetterHunt
             if (Phase == Phase.Over) return;
             if (!Training) Time += dt;
             GuessLock = Mathf.Max(0f, GuessLock - dt);
-            if (Phase == Phase.HeadStart && Time >= GameConfig.HeadStart) { Phase = Phase.Hunt; Emit(EventKind.HuntersReleased); }
+            if (Phase == Phase.HeadStart && Time >= R.HeadStart) { Phase = Phase.Hunt; Emit(EventKind.HuntersReleased); }
 
-            if (HintIndex < 0 && Time >= GameConfig.MatchTime / 2f) { HintIndex = Rng.Next(Word.Length); Emit(EventKind.HintLetter, null, HintIndex); }
+            if (R.HasWord && HintIndex < 0 && Time >= R.MatchTime / 2f) { HintIndex = Rng.Next(Word.Length); Known[HintIndex] = true; Emit(EventKind.HintLetter, null, HintIndex); }
 
-            if (!Final && !Training && TimeLeft <= GameConfig.FinalTime) StartFinal();
+            if (R.HasGate && !Final && !Training && TimeLeft <= GameConfig.FinalTime) StartFinal();
             foreach (var b in bots) b.Think(dt);
             foreach (var a in Agents) Move(a, dt);
             TickItems(dt);
             TickTasks(dt);
             TickRescue(dt);
             if (Phase != Phase.Over && Final) TickGate(dt);
-            if (Phase != Phase.Over) TickBotGuess(dt);
-            if (Phase != Phase.Over && Time >= GameConfig.MatchTime)
+            if (Phase != Phase.Over && R.HasWord) TickBotGuess(dt);
+            if (Phase != Phase.Over && R.CatchAll && !Agents.Exists(a => a.Role == Role.Letter && !a.Out)) End(Role.Hunter, R.Infection ? "Bütün harfler avcıya dönüştü!" : "Bütün harfler yakalandı!");
+            if (Phase != Phase.Over && Time >= R.MatchTime)
             {
                 Emit(EventKind.TimeUp);
-                End(Role.Letter, "Süre doldu, kelime çözülemedi!");
+                End(Role.Letter, R.HasWord ? "Süre doldu, kelime çözülemedi!" : "Süre doldu, harfler dayandı!");
             }
         }
 
@@ -189,12 +203,15 @@ namespace LetterHunt
                 a.Emote = inp.Emote; a.EmoteLeft = 2.5f; a.EmoteCooldown = 3f;
                 Emit(EventKind.Emote, a, inp.Emote);
             }
+            a.Shield = Mathf.Max(0f, a.Shield - dt);
+            TickSelfFree(a, inp.Use, dt);
             bool frozen = a.Out || a.Stun > 0f || (a.Role == Role.Hunter && Phase == Phase.HeadStart);
-            if (frozen) { a.Vel = Vector2.zero; a.Sprinting = false; a.Working = false; a.Hidden = false; return; }
+            if (frozen) { a.Vel = Vector2.zero; a.Sprinting = false; a.Working = a.Hidden = a.Sneaking = a.Paired = a.Sabotaging = false; return; }
 
             var mv = inp.Move.sqrMagnitude > 1f ? inp.Move.normalized : inp.Move;
             bool moving = mv.sqrMagnitude > 0.01f;
-            a.Sprinting = inp.Sprint && moving && !a.Exhausted;
+            a.Sneaking = inp.Sneak && a.Role == Role.Letter;
+            a.Sprinting = inp.Sprint && !a.Sneaking && moving && !a.Exhausted;
             if (a.Sprinting)
             {
                 a.Stamina -= dt;
@@ -202,11 +219,17 @@ namespace LetterHunt
             }
             else
             {
-                a.Stamina = Mathf.Min(a.MaxStamina, a.Stamina + dt * GameConfig.StaminaRegen);
+                a.Stamina = Mathf.Min(a.MaxStamina, a.Stamina + dt * GameConfig.StaminaRegen * (a.Paired ? GameConfig.PairRegen : 1f));
                 if (a.Exhausted && a.Stamina > a.MaxStamina * 0.3f) a.Exhausted = false;
             }
             bool letter = a.Role == Role.Letter;
             float speed = a.Sprinting ? (letter ? GameConfig.LetterSprint : GameConfig.HunterSprint) : (letter ? GameConfig.LetterWalk : GameConfig.HunterWalk);
+            if (a.Sneaking) speed = GameConfig.SneakSpeed;
+            speed *= R.Speed * (letter ? 1f : a.Infected ? R.InfectedSpeed : R.HunterSpeed);
+            a.Paired = false;
+            if (letter) foreach (var o in Agents) if (o != a && o.Role == Role.Letter && !o.Out && (o.Pos - a.Pos).sqrMagnitude < GameConfig.PairRange * GameConfig.PairRange) { a.Paired = true; break; }
+            if (letter && a.Vowel) a.AbilityCooldown = Mathf.Max(0f, a.AbilityCooldown - dt * GameConfig.VowelBonus);
+            if (!letter && R.HunterCooldown < 1f) { float extra = dt * (1f / R.HunterCooldown - 1f); a.AbilityCooldown = Mathf.Max(0f, a.AbilityCooldown - extra); a.BoostCooldown = Mathf.Max(0f, a.BoostCooldown - extra); a.ScanCooldown = Mathf.Max(0f, a.ScanCooldown - extra); }
             if (letter && a.Immune > 0f) speed *= 1.15f;
             if (a.SpeedLeft > 0f) speed *= letter ? GameConfig.SpeedBoost : GameConfig.HunterBoost;
             if (a.SlowLeft > 0f) speed *= GameConfig.TrapSlow;
@@ -227,14 +250,18 @@ namespace LetterHunt
             if (a.Grounded && a.Y > ground + 0.01f) a.Grounded = false;
             if (!a.Grounded)
             {
-                a.VelY -= GameConfig.Gravity * dt;
+                a.VelY -= GameConfig.Gravity * R.Gravity * dt;
                 a.Y += a.VelY * dt;
                 if (a.Y <= ground && a.VelY <= 0f) { a.Y = ground; a.VelY = 0f; a.Grounded = true; }
             }
 
+            if (letter && a.Grounded)
+                foreach (var p in Pads) if ((p - a.Pos).sqrMagnitude < 0.8f) { a.VelY = GameConfig.PadJump; a.Grounded = false; break; }
+            a.Distance += (a.Pos - before).magnitude;
             a.StillTime = (a.Pos - before).magnitude < 0.6f * dt ? a.StillTime + dt : 0f;
             a.Hidden = letter && a.StillTime > 0.4f && a.Grounded && Map.InBush(a.Pos);
 
+            if (a.Hidden) a.HiddenTime += dt;
             if (inp.Ability && !letter && a.Class == HunterClass.Trapper)
             {
                 if (a.AbilityCooldown <= 0f)
@@ -294,10 +321,23 @@ namespace LetterHunt
                         Emit(EventKind.DecoyPopped, h, 0, d.Body.Letter.ToString());
                         return;
                     }
+                h.MissStreak++;
+                h.CatchCooldown = GameConfig.CatchCooldown * (1f + 0.3f * Mathf.Min(h.MissStreak - 1, 2)); // gelişigüzel sallayan avcı yorulur
                 Emit(EventKind.CatchMiss, h);
                 return;
             }
-            h.CatchCooldown = GameConfig.CatchCooldown; h.Stun = GameConfig.CatchStun;
+            h.MissStreak = 0;
+            if (best.Shield > 0f)
+            {
+                best.Shield = 0f; best.Immune = 1.5f; h.Stun = 1.2f;
+                LetterScore += GameConfig.ScoreTrick;
+                Emit(EventKind.ShieldBroken, best, h.Id);
+                return;
+            }
+            h.Catches++;
+            h.BoostCooldown = Mathf.Max(0f, h.BoostCooldown - GameConfig.CatchRefund); // yakalayan avcı hız kazanır
+            if (R.Infection) { Infect(h, best); return; }
+            h.CatchCooldown = GameConfig.CatchCooldown; h.Stun = GameConfig.CatchStun * R.StunFactor;
             best.Caught = true; best.Working = false; best.AbilityLeft = 0f; best.Y = 0f; best.VelY = 0f; best.Grounded = true;
             best.Revealed = best.SpeedLeft = 0f; best.Item = Item.None; best.GateTime = 0f; DropPart(best);
             HunterScore += GameConfig.ScoreCatch;
@@ -306,11 +346,37 @@ namespace LetterHunt
             Emit(EventKind.Caught, best, h.Id);
         }
 
+        /// <summary>Bulaşma modu: yakalanan harf olduğu yerde avcı olur.</summary>
+        void Infect(Agent h, Agent a)
+        {
+            DropPart(a);
+            h.Stun = 1.2f;
+            a.Role = Role.Hunter; a.Infected = true; a.Class = (HunterClass)Rng.Next(3);
+            a.Item = Item.None; a.AbilityLeft = a.SpeedLeft = a.Revealed = a.Rooted = a.AbilityCooldown = 0f;
+            a.Hidden = a.Working = a.Exhausted = false;
+            a.Stamina = a.MaxStamina; a.Stun = 2.5f; a.Input = default(PlayerInput);
+            HunterScore += GameConfig.ScoreCatch;
+            Emit(EventKind.Infected, a, h.Id);
+        }
+
+        /// <summary>Hapisteki oyuncu E'ye hızlı basarak maçta bir kez kendi kurtulabilir.</summary>
+        void TickSelfFree(Agent a, bool use, float dt)
+        {
+            bool press = use && !a.UseHeld;
+            a.UseHeld = use;
+            if (!a.Caught || a.SelfFreeUsed || Training) { a.SelfFree = 0f; return; }
+            a.SelfFree = Mathf.Max(0f, a.SelfFree - dt * GameConfig.SelfFreeDecay) + (press ? GameConfig.SelfFreeStep : 0f);
+            if (a.SelfFree < 1f) return;
+            a.SelfFreeUsed = true; a.SelfFree = 0f;
+            Free(a);
+            Emit(EventKind.SelfFreed, a);
+        }
+
         void PlacePrisoners()
         {
             for (int i = 0; i < Prisoners.Count; i++)
             {
-                float a = i * Mathf.PI * 2f / GameConfig.LetterCount;
+                float a = i * Mathf.PI * 2f / R.LetterCount;
                 Prisoners[i].Pos = Map.Jail + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * 1.9f;
                 Prisoners[i].Yaw = 90f - a * Mathf.Rad2Deg;
             }
@@ -320,7 +386,7 @@ namespace LetterHunt
         {
             Prisoners.Remove(a);
             a.Caught = false;
-            a.Immune = GameConfig.RescueImmunity;
+            a.Immune = GameConfig.RescueImmunity; a.Revealed = 0f; a.GateTime = 0f;
             a.Stamina = a.MaxStamina; a.Exhausted = false;
             // Avcılara en uzak taraftan çıkar
             Vector2 best = Vector2.zero; float bd = -1f;
@@ -349,6 +415,17 @@ namespace LetterHunt
                 case Item.Speed: a.SpeedLeft = GameConfig.SpeedTime; break;
                 case Item.Energy: a.Stamina = a.MaxStamina; a.Exhausted = false; a.AbilityCooldown = 0f; break;
                 case Item.Trap: Traps.Add(new Trap { Pos = a.Pos }); break;
+                case Item.Smoke: Smokes.Add(new Smoke { Pos = a.Pos, Life = GameConfig.SmokeTime }); break;
+                case Item.Shield: a.Shield = GameConfig.ShieldTime; break;
+                case Item.Pad: if (Pads.Count >= 6) Pads.RemoveAt(0); Pads.Add(Map.Resolve(a.Pos + fwd * 1.4f, 0f)); break;
+                case Item.Orb:
+                    for (float d = GameConfig.OrbRange; d > 1f; d -= 0.5f)
+                    {
+                        var to = a.Pos + fwd * d;
+                        if (Mathf.Abs(to.x) > ForestLayout.Half - 1f || Mathf.Abs(to.y) > ForestLayout.Half - 1f || to.magnitude < ForestLayout.JailRadius + 1f || !Nav.Walkable(to)) continue;
+                        a.Pos = Map.Resolve(to, 0f); a.Y = 0f; a.VelY = 0f; break;
+                    }
+                    break;
                 case Item.Decoy:
                     var body = new Agent { Id = 100 + a.Id, Role = Role.Letter, Letter = a.Letter, Name = a.Name, Pos = a.Pos, Yaw = a.Yaw };
                     Decoys.Add(new Decoy { Body = body, Life = GameConfig.DecoyTime, Dir = fwd });
@@ -390,7 +467,7 @@ namespace LetterHunt
                 foreach (var a in Agents)
                 {
                     if (a.Role != Role.Letter || a.Out || a.Item != Item.None || (a.Pos - b.Pos).magnitude > GameConfig.ItemRange) continue;
-                    a.Item = (Item)(1 + Rng.Next(4));
+                    a.Item = (Item)(1 + Rng.Next(8));
                     a.ItemUses = a.Power == Power.Lucky ? 2 : 1;
                     b.Respawn = GameConfig.ItemRespawn;
                     Emit(EventKind.ItemTaken, a, (int)a.Item);
@@ -435,6 +512,7 @@ namespace LetterHunt
                     if (a.Role == Role.Letter && !a.Out && a.Part < 0 && !Tasks[c.Task].Done && (a.Pos - c.Pos).magnitude < 1.3f)
                     { c.Carrier = a; a.Part = Parts.IndexOf(c); Emit(EventKind.PartTaken, a, c.Task); break; }
             }
+            for (int i = Smokes.Count - 1; i >= 0; i--) { Smokes[i].Life -= dt; if (Smokes[i].Life <= 0f) Smokes.RemoveAt(i); }
             for (int i = Decoys.Count - 1; i >= 0; i--)
             {
                 var d = Decoys[i];
@@ -461,25 +539,33 @@ namespace LetterHunt
 
         void TickTasks(float dt)
         {
-            foreach (var a in Agents) a.Working = false;
+            foreach (var a in Agents) a.Working = a.Sabotaging = false;
+            if (!R.HasTasks && !Training) return;
             for (int i = 0; i < Tasks.Count; i++)
             {
                 var t = Tasks[i];
-                if (!Training && Time >= GameConfig.TaskOpenAt[i]) OpenTask(i);
+                if (!Training && Time >= TaskOpensAt(i)) OpenTask(i);
                 t.RoundWait = Mathf.Max(0f, t.RoundWait - dt);
                 float hands = 0f;
                 t.Workers = 0;
                 if (!t.Open || t.Done) continue;
                 foreach (var a in Agents)
                     if (a.Role == Role.Letter && !a.Out && a.Input.Use && t.Workers < GameConfig.TaskMaxWorkers && (a.Pos - t.Pos).magnitude < GameConfig.TaskRange)
-                    { t.Workers++; a.Working = true; hands += a.Power == Power.FastWork ? GameConfig.PowerWork : 1f; }
-                t.Progress += hands * dt / GameConfig.TaskWork;
+                    { t.Workers++; a.Working = true; a.WorkTime += dt; hands += a.Power == Power.FastWork ? GameConfig.PowerWork : 1f; }
+                // Sabotaj: görevde kimse yokken avcı E'yi basılı tutarak ilerlemeyi geri alır
+                if (t.Workers == 0 && t.Progress > 0f)
+                    foreach (var a in Agents)
+                        if (a.Role == Role.Hunter && a.Input.Use && a.Stun <= 0f && (a.Pos - t.Pos).magnitude < GameConfig.TaskRange)
+                        { a.Sabotaging = a.Working = true; t.Progress = Mathf.Max(0f, t.Progress - dt * GameConfig.SabotageRate); break; }
+                t.Progress += hands * dt / (GameConfig.TaskWork * R.TaskFactor);
                 if (t.Progress < 1f) continue;
                 t.Progress = 1f; t.Done = true; TasksDone++; LetterScore += GameConfig.ScoreTask;
                 Emit(EventKind.TaskDone, null, i);
-                if (TasksDone >= GameConfig.TaskCount) { End(Role.Letter, "Bütün görevler tamamlandı!"); return; }
+                if (TasksDone >= R.TasksToWin) { End(Role.Letter, "Bütün görevler tamamlandı!"); return; }
             }
         }
+
+        public float TaskOpensAt(int i) { return GameConfig.TaskOpenAt[i] * R.MatchTime / GameConfig.MatchTime; }
 
         public void OpenTask(int i)
         {
@@ -517,7 +603,12 @@ namespace LetterHunt
             a.Part = -1;
         }
 
-        public float ScanRadiusOf(Agent h) { return GameConfig.ScanRadius * (h.Class == HunterClass.Tracker ? GameConfig.TrackerScanFactor : 1f); }
+        public float ScanRadiusOf(Agent h)
+        {
+            float team = 1f; // iki avcı yan yanaysa tarama genişler
+            foreach (var o in Agents) if (o != h && o.Role == Role.Hunter && (o.Pos - h.Pos).magnitude < 12f) team = GameConfig.TeamScan;
+            return team * GameConfig.ScanRadius * (h.Class == HunterClass.Tracker ? GameConfig.TrackerScanFactor : 1f);
+        }
 
         /// <summary>Öğretici için: bir harfi doğrudan kafese koyar.</summary>
         public void PutInJail(Agent a) { a.Caught = true; Prisoners.Add(a); PlacePrisoners(); }
@@ -548,7 +639,7 @@ namespace LetterHunt
                 Escapes++;
                 LetterScore += GameConfig.ScoreEscape;
                 Emit(EventKind.Escaped, a);
-                if (Escapes >= GameConfig.EscapesToWin) { End(Role.Letter, GameConfig.EscapesToWin + " harf kapıdan kaçmayı başardı!"); return; }
+                if (Escapes >= R.EscapesToWin) { End(Role.Letter, R.EscapesToWin + " harf kapıdan kaçmayı başardı!"); return; }
             }
         }
 
@@ -559,11 +650,12 @@ namespace LetterHunt
                 foreach (var a in Agents)
                     if (a.Role == Role.Letter && !a.Out && a.Input.Use && (a.Pos - Map.Jail).magnitude < GameConfig.RescueRange) { hero = a; a.Working = true; break; }
             if (hero == null) { RescueProgress = Mathf.Max(0f, RescueProgress - dt * 0.15f); return; }
-            RescueProgress += dt * (hero.Power == Power.Rescuer ? GameConfig.PowerRescue : 1f) / (GameConfig.RescueTime * GameConfig.MapRescueFactor[(int)Map.Kind]);
+            RescueProgress += dt * (hero.Power == Power.Rescuer ? GameConfig.PowerRescue : 1f) / (R.RescueFactor * GameConfig.RescueTime * GameConfig.MapRescueFactor[(int)Map.Kind]);
             if (RescueProgress < 1f) return;
             RescueProgress = 0f;
             var freed = Prisoners[0];
             Free(freed);
+            hero.Rescues++;
             LetterScore += GameConfig.ScoreRescue;
             Emit(EventKind.Rescued, freed, hero.Id);
         }
@@ -571,7 +663,7 @@ namespace LetterHunt
         /// <summary>Avcı takımının kelime tahmini. Yanlış tahmin bir harfi serbest bırakır.</summary>
         public GuessResult Guess(Agent who, string word)
         {
-            if (Phase == Phase.Over || who.Role != Role.Hunter) return GuessResult.NotAllowed;
+            if (!R.HasWord || Phase == Phase.Over || who.Role != Role.Hunter) return GuessResult.NotAllowed;
             if (GuessLock > 0f) return GuessResult.Locked;
             if (Prisoners.Count < GameConfig.MinLettersToGuess) return GuessResult.NeedMoreLetters;
             if (word == Word)
@@ -581,11 +673,25 @@ namespace LetterHunt
                 End(Role.Hunter, "Avcılar gizli kelimeyi çözdü!");
                 return GuessResult.Correct;
             }
+            for (int i = 0; i < Word.Length && i < word.Length; i++) if (word[i] == Word[i]) Known[i] = true; // doğru yerdeki harfler açılır
             GuessLock = GameConfig.WrongGuessLock;
             var freed = Prisoners[Rng.Next(Prisoners.Count)];
             Free(freed);
             Emit(EventKind.WrongWord, freed, 0, word);
             return GuessResult.Wrong;
+        }
+
+        /// <summary>Avcı takımı puanıyla bir harfin yerini açar. En az bir harf hep kapalı kalır.</summary>
+        public bool BuyHint(Agent who)
+        {
+            if (!R.HasWord || Phase != Phase.Hunt || who.Role != Role.Hunter || HunterScore < GameConfig.HintCost) return false;
+            var closed = new List<int>();
+            for (int i = 0; i < Known.Length; i++) if (!Known[i]) closed.Add(i);
+            if (closed.Count < 2) return false;
+            int k = closed[Rng.Next(closed.Count)];
+            Known[k] = true; HunterScore -= GameConfig.HintCost;
+            Emit(EventKind.HintBought, who, k);
+            return true;
         }
 
         /// <summary>Takımda insan avcı varsa bulmacayı ona bırakırız; yoksa botlar çözer.</summary>
@@ -596,7 +702,7 @@ namespace LetterHunt
             foreach (var p in Prisoners) if (Word.IndexOf(p.Letter) >= 0) missing--;
             if (Prisoners.Count < GameConfig.MinLettersToGuess || missing > 1) { botGuessTimer = 0f; return; }
             botGuessTimer += dt;
-            var hunter = Agents[GameConfig.LetterCount];
+            var hunter = Agents[R.LetterCount];
             if (missing == 0 && botGuessTimer > 9f) Guess(hunter, Word);
             else if (missing == 1 && botGuessTimer > 25f)
             {
@@ -616,11 +722,14 @@ namespace LetterHunt
         {
             float d = (eye.Pos - target.Pos).magnitude;
             if (humanRole.HasValue && humanRole.Value != eye.Role) range *= GameConfig.SkillVision[Skill];
+            range *= R.Vision;
             if (d > range) return false;
             if (target.Revealed > 0f) return true;
+            foreach (var s in Smokes) // duman hem içindekini saklar hem içindekinin gözünü kapatır
+                if (d > 2.2f && ((s.Pos - target.Pos).magnitude < GameConfig.SmokeRadius || (s.Pos - eye.Pos).magnitude < GameConfig.SmokeRadius)) return false;
             if (target.Invisible) return d < 1.6f;
             if (target.Hidden) return d < GameConfig.HiddenSpot;
-            if (d < GameConfig.BotHearing && target.Power != Power.Silent) return true;
+            if (d < GameConfig.BotHearing && !target.Sneaking && target.Power != Power.Silent) return true;
             var fwd = new Vector2(Mathf.Sin(eye.Yaw * Mathf.Deg2Rad), Mathf.Cos(eye.Yaw * Mathf.Deg2Rad));
             if (Vector2.Dot(target.Pos - eye.Pos, fwd) < d * 0.2f) return false;
             return !Map.Blocked(eye.Pos, target.Pos, 0f, 1.4f);
